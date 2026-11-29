@@ -1,6 +1,6 @@
 # Fly.io config. First time: `fly launch --no-deploy --copy-config` (pick a unique app name),
-# then `fly secrets set DARWIN_TOKEN=...` (or RDM_API_KEY=...), then `fly deploy`.
-app = "commute-check"
+# (this repo is set up for the app "commute"), then `fly secrets set DARWIN_TOKEN=...` (or RDM_API_KEY=...), then `fly deploy`.
+app = "commute"
 primary_region = "lhr"
 
 [http_service]
