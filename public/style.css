@@ -232,3 +232,7 @@ button, input, select { font: inherit; color: inherit; }
   .where { grid-template-columns: auto 1fr; }
   .where-actions { grid-column: 1 / -1; justify-content: flex-start; }
 }
+
+/* Background alerts (Android app only) */
+.alerts-status { margin: 10px 0 0; font-size: 0.85rem; }
+.alerts-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }

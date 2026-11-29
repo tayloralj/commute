@@ -1,6 +1,9 @@
 // Commute Check front end. Talks to /api/commute and renders the decision.
 
 const $ = (id) => document.getElementById(id);
+// In the Android app the pages load from inside the APK, so API calls need the server's address.
+const API = (window.COMMUTE_API_BASE || '').replace(/\/$/, '');
+const native = window.Capacitor?.isNativePlatform?.() ? window.Capacitor.Plugins?.Commute ?? null : null;
 const REFRESH_MS = 30_000;
 
 const LEVEL_WORD = { ok: 'Good', warn: 'Watch', bad: 'Problem', unknown: 'No data yet' };
@@ -93,7 +96,10 @@ function currentPosition() {
     if (p) return { lat: p.lat, lon: p.lon, acc: 10, last: p.last, lastAge: p.last ? 10 : undefined };
   }
   if (!state.demo.on && state.loc.on && state.loc.fix) {
-    const lp = lastPlace.get();
+    // The background geofences may have seen you at a station more recently than this page.
+    let lp = lastPlace.get();
+    const ns = state.nativeStatus;
+    if (ns?.lastPlace && ns.lastPlaceAt > (lp?.ts ?? 0) && Date.now() - ns.lastPlaceAt < 3 * 60 * 60 * 1000) lp = { id: ns.lastPlace, ts: ns.lastPlaceAt };
     return { ...state.loc.fix, last: lp?.id, lastAge: lp ? Math.round((Date.now() - lp.ts) / 60000) : undefined };
   }
   return null;
@@ -139,13 +145,16 @@ async function load({ quiet = false } = {}) {
   btn.classList.add('spinning');
   if (!quiet) $('status-line').textContent = 'Checking live data…';
   try {
-    const res = await fetch(`/api/commute?${params}`, { cache: 'no-store' });
+    const res = await fetch(`${API}/api/commute?${params}`, { cache: 'no-store' });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     state.last = data;
     // Remember stations you've been at (real location only).
     const p = data.position;
-    if (p?.place && !state.demo.on && ['origin', 'at', 'arrived'].includes(p.kind)) lastPlace.set(p.place);
+    if (p?.place && !state.demo.on && ['origin', 'at', 'arrived'].includes(p.kind)) {
+      lastPlace.set(p.place);
+      native?.setLastPlace({ id: p.place }).catch(() => {});
+    }
     render(data);
   } catch (err) {
     $('status-line').textContent = `Couldn't reach the server (${err.message}). Showing the last result.`;
@@ -449,10 +458,63 @@ function wire(meta) {
   });
 }
 
+// ---------- background alerts (Android app) ----------
+
+function renderAlerts() {
+  const st = state.nativeStatus;
+  const btn = $('alerts-toggle');
+  $('alerts-test').hidden = !st?.enabled;
+  btn.textContent = st?.enabled ? 'Turn off alerts' : 'Turn on alerts';
+  btn.setAttribute('aria-pressed', String(!!st?.enabled));
+  const bits = [];
+  if (st?.enabled) {
+    bits.push('Alerts are on.');
+    if (!st.background) bits.push('Location is only allowed while the app is open, so alerts in your pocket won\'t work. In Android settings for Commute Check, set Location to "Allow all the time".');
+    if (!st.notifications) bits.push('Notifications are turned off for this app.');
+    if (st.lastCheckAt) bits.push(`Last check ${new Date(st.lastCheckAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}: ${st.lastCheckResult ?? ''}`);
+  } else {
+    bits.push('Alerts are off.');
+  }
+  $('alerts-status').textContent = bits.join(' ');
+}
+
+async function refreshNativeStatus() {
+  try {
+    state.nativeStatus = await native.getStatus();
+  } catch {
+    state.nativeStatus = null;
+  }
+  renderAlerts();
+}
+
+async function setupAlerts(meta) {
+  $('alerts').hidden = false;
+  $('alerts-toggle').addEventListener('click', async () => {
+    try {
+      state.nativeStatus = state.nativeStatus?.enabled
+        ? await native.disable()
+        : await native.enable({ apiBase: API, places: meta.places ?? {}, windows: meta.windows ?? [] });
+    } catch (err) {
+      $('alerts-status').textContent = err?.message || String(err);
+      return;
+    }
+    renderAlerts();
+  });
+  $('alerts-test').addEventListener('click', async () => {
+    await native.checkNow();
+    $('alerts-status').textContent = 'Checking… a notification should arrive in a few seconds.';
+    setTimeout(refreshNativeStatus, 8000);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') refreshNativeStatus();
+  });
+  await refreshNativeStatus();
+}
+
 async function start() {
   let meta = { scenarios: { normal: 'Normal day' } };
   try {
-    meta = await (await fetch('/api/meta')).json();
+    meta = await (await fetch(`${API}/api/meta`)).json();
   } catch {
     /* offline: demo list stays minimal */
   }
@@ -466,7 +528,8 @@ async function start() {
   if (state.loc.on && !state.demo.on) startLocation();
   await load();
   schedule();
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  if (native) await setupAlerts(meta);
+  else if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 }
 
 start();

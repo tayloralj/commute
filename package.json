@@ -12,7 +12,9 @@
     "dev": "tsx watch --env-file-if-exists=.env src/server.ts",
     "demo": "RAIL_SOURCE=mock TFL_SOURCE=mock tsx src/server.ts",
     "test": "tsx --test test/*.test.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "android:sync": "node scripts/build-www.mjs && cap sync android",
+    "android:build": "npm run android:sync && cd android && ./gradlew assembleDebug"
   },
   "dependencies": {
     "@capacitor/android": "8.6.2",

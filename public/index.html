@@ -87,6 +87,19 @@
       <ul id="messages" class="messages"></ul>
     </section>
 
+    <section class="panel alerts" id="alerts" aria-labelledby="alerts-h" hidden>
+      <div class="panel-head">
+        <h3 id="alerts-h">Alerts as you travel</h3>
+        <span class="hint">Weekdays 06:15–08:45 and 16:45–19:00</span>
+      </div>
+      <p class="muted">Get a notification when you arrive at or leave a station, and when the advice changes, even with the app closed. Android will ask for location "all the time" so this works in your pocket.</p>
+      <p id="alerts-status" class="alerts-status"></p>
+      <div class="alerts-actions">
+        <button type="button" id="alerts-toggle" class="btn">Turn on alerts</button>
+        <button type="button" id="alerts-test" class="btn" hidden>Send a test alert</button>
+      </div>
+    </section>
+
     <section class="panel demo" aria-labelledby="demo-h">
       <div class="panel-head">
         <h3 id="demo-h">Try a bad day</h3>
@@ -105,6 +118,7 @@
     </footer>
   </main>
 
+  <script src="/config.js"></script>
   <script src="/app.js" type="module"></script>
 </body>
 </html>

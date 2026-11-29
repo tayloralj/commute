@@ -66,6 +66,46 @@ Browsers only share location with HTTPS sites (or `localhost`), so
 Then open it on your phone and use "Add to Home Screen". The app only checks
 your location while it's open.
 
+## Android app
+
+The `android/` folder wraps the same pages in a native app (Capacitor) and adds
+alerts that work with the app closed:
+
+- **Geofences** around Woldingham, East Croydon, London Bridge, Bank and Canary
+  Wharf. Arriving or leaving triggers a check and a notification, e.g. leaving
+  Woldingham → 3 min later "On the 07:07: change at London Bridge for the DLR".
+- **Scheduled checks** every 15 min in your commute windows (weekdays
+  06:15–08:45, 16:45–19:00). These only notify when the advice changes.
+- The phone asks the server (`/api/notify`), so all the logic stays in one place.
+
+Native code: `android/app/src/main/java/uk/commutecheck/app/`.
+
+### Build and install
+
+Needs Java 21 and the Android SDK (platform 36).
+
+```bash
+export JAVA_HOME=~/.sdkman/candidates/java/21.0.8-zulu ANDROID_HOME=~/Android/Sdk
+COMMUTE_API=https://<your-app>.fly.dev npm run android:build
+# -> android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+Copy the APK to your phone and open it (allow "install unknown apps" for your
+file manager), or with USB debugging on: `adb install -r android/app/build/outputs/apk/debug/app-debug.apk`.
+
+In the app, open **Alerts as you travel** → **Turn on alerts**, allow location,
+then choose **Allow all the time** when Android asks, and allow notifications.
+
+## Deploy the server (Fly.io)
+
+```bash
+curl -L https://fly.io/install.sh | sh
+fly auth login
+fly launch --no-deploy --copy-config --name <unique-name>   # e.g. commute-check-1234
+fly secrets set DARWIN_TOKEN=...        # or RDM_API_KEY=... RDM_DEPBOARD_URL=...
+fly deploy
+```
+
 ## How it decides
 
 Each route is walked leg by leg on a running clock using live data:
