@@ -1,0 +1,12 @@
+{
+  "name": "Commute Check",
+  "short_name": "Commute",
+  "description": "Usual route or backup? Live National Rail and TfL.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#11151b",
+  "theme_color": "#2f5d8a",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

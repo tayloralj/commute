@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Commute Check</string>
+    <string name="title_activity_main">Commute Check</string>
+    <string name="package_name">uk.commutecheck.app</string>
+    <string name="custom_url_scheme">uk.commutecheck.app</string>
+</resources>

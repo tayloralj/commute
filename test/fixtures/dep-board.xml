@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <soap:Body>
+    <GetDepBoardWithDetailsResponse xmlns="http://thalesgroup.com/RTTI/2021-11-01/ldb/">
+      <GetStationBoardResult xmlns:lt="http://thalesgroup.com/RTTI/2012-01-13/ldb/types" xmlns:lt4="http://thalesgroup.com/RTTI/2015-11-27/ldb/types" xmlns:lt5="http://thalesgroup.com/RTTI/2016-02-16/ldb/types" xmlns:lt7="http://thalesgroup.com/RTTI/2017-10-01/ldb/types" xmlns:lt8="http://thalesgroup.com/RTTI/2021-11-01/ldb/types">
+        <lt4:generatedAt>2026-12-01T06:58:00.000Z</lt4:generatedAt>
+        <lt4:locationName>Woldingham</lt4:locationName>
+        <lt4:crs>WOH</lt4:crs>
+        <lt4:filterLocationName>London Bridge</lt4:filterLocationName>
+        <lt4:filtercrs>LBG</lt4:filtercrs>
+        <lt4:nrccMessages><lt:message>Disruption between &lt;a href="x"&gt;East Croydon&lt;/a&gt; and London Bridge.</lt:message></lt4:nrccMessages>
+        <lt8:trainServices>
+          <lt8:service>
+            <lt4:std>07:07</lt4:std>
+            <lt4:etd>07:15</lt4:etd>
+            <lt4:platform>1</lt4:platform>
+            <lt4:operator>Southern</lt4:operator>
+            <lt4:operatorCode>SN</lt4:operatorCode>
+            <lt4:serviceType>train</lt4:serviceType>
+            <lt4:serviceID>abc123</lt4:serviceID>
+            <lt4:delayReason>This train has been delayed by a points failure</lt4:delayReason>
+            <lt5:origin><lt4:location><lt4:locationName>Uckfield</lt4:locationName><lt4:crs>UCK</lt4:crs></lt4:location></lt5:origin>
+            <lt5:destination><lt4:location><lt4:locationName>London Bridge</lt4:locationName><lt4:crs>LBG</lt4:crs></lt4:location></lt5:destination>
+            <lt8:subsequentCallingPoints>
+              <lt8:callingPointList>
+                <lt8:callingPoint><lt8:locationName>East Croydon</lt8:locationName><lt8:crs>ECR</lt8:crs><lt8:st>07:19</lt8:st><lt8:et>07:27</lt8:et></lt8:callingPoint>
+                <lt8:callingPoint><lt8:locationName>London Bridge</lt8:locationName><lt8:crs>LBG</lt8:crs><lt8:st>07:40</lt8:st><lt8:et>07:49</lt8:et></lt8:callingPoint>
+              </lt8:callingPointList>
+            </lt8:subsequentCallingPoints>
+          </lt8:service>
+          <lt8:service>
+            <lt4:std>07:37</lt4:std>
+            <lt4:etd>Cancelled</lt4:etd>
+            <lt4:operator>Southern</lt4:operator>
+            <lt4:serviceID>def456</lt4:serviceID>
+            <lt4:isCancelled>true</lt4:isCancelled>
+            <lt4:cancelReason>This train has been cancelled because of a shortage of train crew</lt4:cancelReason>
+            <lt5:destination><lt4:location><lt4:locationName>London Bridge</lt4:locationName><lt4:crs>LBG</lt4:crs></lt4:location></lt5:destination>
+            <lt8:subsequentCallingPoints>
+              <lt8:callingPointList>
+                <lt8:callingPoint><lt8:locationName>London Bridge</lt8:locationName><lt8:crs>LBG</lt8:crs><lt8:st>08:10</lt8:st><lt8:et>Cancelled</lt8:et><lt8:isCancelled>true</lt8:isCancelled></lt8:callingPoint>
+              </lt8:callingPointList>
+            </lt8:subsequentCallingPoints>
+          </lt8:service>
+        </lt8:trainServices>
+      </GetStationBoardResult>
+    </GetDepBoardWithDetailsResponse>
+  </soap:Body>
+</soap:Envelope>

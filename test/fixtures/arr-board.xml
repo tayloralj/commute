@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+  <soap:Body>
+    <GetArrBoardWithDetailsResponse xmlns="http://thalesgroup.com/RTTI/2021-11-01/ldb/">
+      <GetStationBoardResult xmlns:lt4="http://thalesgroup.com/RTTI/2015-11-27/ldb/types" xmlns:lt5="http://thalesgroup.com/RTTI/2016-02-16/ldb/types" xmlns:lt8="http://thalesgroup.com/RTTI/2021-11-01/ldb/types">
+        <lt4:locationName>London Bridge</lt4:locationName>
+        <lt4:crs>LBG</lt4:crs>
+        <lt8:trainServices>
+          <lt8:service>
+            <lt4:sta>07:40</lt4:sta>
+            <lt4:eta>07:46</lt4:eta>
+            <lt4:platform>13</lt4:platform>
+            <lt4:operator>Southern</lt4:operator>
+            <lt4:serviceID>abc123</lt4:serviceID>
+            <lt5:destination><lt4:location><lt4:locationName>London Bridge</lt4:locationName><lt4:crs>LBG</lt4:crs></lt4:location></lt5:destination>
+            <lt8:previousCallingPoints>
+              <lt8:callingPointList>
+                <lt8:callingPoint><lt8:locationName>Woldingham</lt8:locationName><lt8:crs>WOH</lt8:crs><lt8:st>07:07</lt8:st><lt8:at>07:12</lt8:at></lt8:callingPoint>
+                <lt8:callingPoint><lt8:locationName>East Croydon</lt8:locationName><lt8:crs>ECR</lt8:crs><lt8:st>07:19</lt8:st><lt8:et>07:25</lt8:et></lt8:callingPoint>
+              </lt8:callingPointList>
+            </lt8:previousCallingPoints>
+          </lt8:service>
+        </lt8:trainServices>
+      </GetStationBoardResult>
+    </GetArrBoardWithDetailsResponse>
+  </soap:Body>
+</soap:Envelope>

@@ -1,0 +1,163 @@
+{
+  "thresholds": {
+    "delayWarnMins": 5,
+    "delayBadMins": 10,
+    "windowMins": 10,
+    "minTrainsInWindow": 3,
+    "predictionHorizonMins": 27
+  },
+  "stations": {
+    "WOH": "Woldingham",
+    "LBG": "London Bridge",
+    "VIC": "London Victoria",
+    "CLJ": "Clapham Junction",
+    "WAT": "London Waterloo",
+    "ZFD": "Farringdon"
+  },
+  "places": {
+    "WOH": {"name": "Woldingham", "lat": 51.2903, "lon": -0.0519, "radiusM": 300},
+    "ECR": {"name": "East Croydon", "lat": 51.3755, "lon": -0.0925, "radiusM": 400, "waypoint": true},
+    "LBG": {"name": "London Bridge", "lat": 51.5048, "lon": -0.0863, "radiusM": 300},
+    "BANK": {"name": "Monument / Bank", "lat": 51.512, "lon": -0.0877, "radiusM": 300},
+    "ZFD": {"name": "Farringdon", "lat": 51.5203, "lon": -0.105, "radiusM": 300},
+    "VIC": {"name": "Victoria", "lat": 51.4952, "lon": -0.1439, "radiusM": 300},
+    "CLJ": {"name": "Clapham Junction", "lat": 51.4642, "lon": -0.1703, "radiusM": 350},
+    "WAT": {"name": "Waterloo", "lat": 51.5031, "lon": -0.1123, "radiusM": 300},
+    "WSM": {"name": "Westminster", "lat": 51.501, "lon": -0.1246, "radiusM": 250},
+    "CWF": {"name": "Canary Wharf", "lat": 51.5045, "lon": -0.0195, "radiusM": 700}
+  },
+  "morning": {
+    "label": "Morning: Woldingham → Canary Wharf",
+    "origin": "WOH",
+    "destination": "CWF",
+    "anchorTimes": [
+      "07:07",
+      "07:37"
+    ],
+    "leadMins": 5,
+    "routes": [
+      {
+        "id": "main",
+        "name": "London Bridge + Jubilee",
+        "legs": [
+          {"type": "rail", "at": "WOH", "from": "WOH", "to": "LBG", "anchor": true},
+          {"type": "walk", "at": "LBG", "mins": 6, "label": "Change to Jubilee eastbound"},
+          {"type": "tube", "at": "LBG", "line": "jubilee", "stop": "940GZZLULNB", "platform": "Eastbound", "rideMins": 4, "countTrains": true, "label": "Jubilee: London Bridge → Canary Wharf"}
+        ]
+      },
+      {
+        "id": "dlr",
+        "name": "London Bridge, walk to Monument, DLR",
+        "decideAt": "London Bridge",
+        "legs": [
+          {"type": "rail", "at": "WOH", "from": "WOH", "to": "LBG", "anchor": true},
+          {"type": "walk", "at": "LBG", "mins": 12, "label": "Walk over the bridge to Monument/Bank DLR"},
+          {"type": "tube", "at": "BANK", "line": "dlr", "stop": "940GZZDLBNK", "platform": "Platform", "destination": "Lewisham", "rideMins": 12, "label": "DLR: Bank → Canary Wharf", "assumedWaitMins": 3}
+        ]
+      },
+      {
+        "id": "elizabeth",
+        "name": "Thameslink to Farringdon, Elizabeth line",
+        "decideAt": "London Bridge",
+        "legs": [
+          {"type": "rail", "at": "WOH", "from": "WOH", "to": "LBG", "anchor": true},
+          {"type": "walk", "at": "LBG", "mins": 4, "label": "Change to Thameslink northbound"},
+          {"type": "rail", "at": "LBG", "from": "LBG", "to": "ZFD", "label": "Thameslink: London Bridge → Farringdon"},
+          {"type": "walk", "at": "ZFD", "mins": 4, "label": "Change to Elizabeth line"},
+          {"type": "line", "at": "ZFD", "lines": ["elizabeth"], "rideMins": 9, "waitMins": 3, "label": "Elizabeth line: Farringdon → Canary Wharf"}
+        ]
+      },
+      {
+        "id": "victoria",
+        "name": "Victoria, District/Circle, Jubilee",
+        "decideAt": "Woldingham (take a Victoria train)",
+        "legs": [
+          {"type": "rail", "at": "WOH", "from": "WOH", "to": "VIC"},
+          {"type": "walk", "at": "VIC", "mins": 5, "label": "Change to District/Circle eastbound"},
+          {"type": "line", "at": "VIC", "lines": ["district", "circle"], "rideMins": 4, "waitMins": 3, "label": "District/Circle: Victoria → Westminster"},
+          {"type": "walk", "at": "WSM", "mins": 3, "label": "Change to Jubilee"},
+          {"type": "tube", "at": "WSM", "line": "jubilee", "stop": "940GZZLUWSM", "platform": "Eastbound", "rideMins": 12, "countTrains": true, "label": "Jubilee: Westminster → Canary Wharf"}
+        ]
+      },
+      {
+        "id": "waterloo",
+        "name": "Clapham Junction, Waterloo, Jubilee",
+        "decideAt": "Woldingham (take a Victoria train)",
+        "legs": [
+          {"type": "rail", "at": "WOH", "from": "WOH", "to": "CLJ"},
+          {"type": "walk", "at": "CLJ", "mins": 4, "label": "Change for Waterloo"},
+          {"type": "rail", "at": "CLJ", "from": "CLJ", "to": "WAT", "label": "Clapham Junction → Waterloo"},
+          {"type": "walk", "at": "WAT", "mins": 7, "label": "Change to Jubilee eastbound"},
+          {"type": "tube", "at": "WAT", "line": "jubilee", "stop": "940GZZLUWLO", "platform": "Eastbound", "rideMins": 10, "countTrains": true, "label": "Jubilee: Waterloo → Canary Wharf"}
+        ]
+      }
+    ]
+  },
+  "evening": {
+    "label": "Evening: Canary Wharf → Woldingham",
+    "origin": "CWF",
+    "destination": "WOH",
+    "anchorTimes": [
+      "17:40",
+      "18:10"
+    ],
+    "leadMins": 20,
+    "routes": [
+      {
+        "id": "main",
+        "name": "Jubilee + London Bridge",
+        "legs": [
+          {"type": "tube", "at": "CWF", "line": "jubilee", "stop": "940GZZLUCYF", "platform": "Westbound", "rideMins": 4, "countTrains": true, "label": "Jubilee: Canary Wharf → London Bridge"},
+          {"type": "walk", "at": "LBG", "mins": 6, "label": "Change to National Rail"},
+          {"type": "rail", "at": "LBG", "from": "LBG", "to": "WOH", "anchor": true}
+        ]
+      },
+      {
+        "id": "dlr",
+        "name": "DLR to Bank, walk to London Bridge",
+        "decideAt": "Canary Wharf",
+        "legs": [
+          {"type": "tube", "at": "CWF", "line": "dlr", "stop": "940GZZDLCAN", "platform": "Platform", "destination": "Bank", "rideMins": 12, "label": "DLR: Canary Wharf → Bank", "assumedWaitMins": 3},
+          {"type": "walk", "at": "BANK", "mins": 12, "label": "Walk over the bridge to London Bridge"},
+          {"type": "rail", "at": "LBG", "from": "LBG", "to": "WOH", "anchor": true}
+        ]
+      },
+      {
+        "id": "elizabeth",
+        "name": "Elizabeth line, Thameslink from Farringdon",
+        "decideAt": "Canary Wharf",
+        "legs": [
+          {"type": "line", "at": "CWF", "lines": ["elizabeth"], "rideMins": 9, "waitMins": 3, "label": "Elizabeth line: Canary Wharf → Farringdon"},
+          {"type": "walk", "at": "ZFD", "mins": 4, "label": "Change to Thameslink southbound"},
+          {"type": "rail", "at": "ZFD", "from": "ZFD", "to": "LBG", "label": "Thameslink: Farringdon → London Bridge"},
+          {"type": "walk", "at": "LBG", "mins": 4, "label": "Change platforms"},
+          {"type": "rail", "at": "LBG", "from": "LBG", "to": "WOH", "anchor": true}
+        ]
+      },
+      {
+        "id": "victoria",
+        "name": "Jubilee, District/Circle, Victoria",
+        "decideAt": "Canary Wharf",
+        "legs": [
+          {"type": "tube", "at": "CWF", "line": "jubilee", "stop": "940GZZLUCYF", "platform": "Westbound", "rideMins": 12, "countTrains": true, "label": "Jubilee: Canary Wharf → Westminster"},
+          {"type": "walk", "at": "WSM", "mins": 3, "label": "Change to District/Circle"},
+          {"type": "line", "at": "WSM", "lines": ["district", "circle"], "rideMins": 4, "waitMins": 3, "label": "District/Circle: Westminster → Victoria"},
+          {"type": "walk", "at": "VIC", "mins": 5, "label": "Change to National Rail"},
+          {"type": "rail", "at": "VIC", "from": "VIC", "to": "WOH"}
+        ]
+      },
+      {
+        "id": "waterloo",
+        "name": "Jubilee, Waterloo, Clapham Junction",
+        "decideAt": "Canary Wharf",
+        "legs": [
+          {"type": "tube", "at": "CWF", "line": "jubilee", "stop": "940GZZLUCYF", "platform": "Westbound", "rideMins": 10, "countTrains": true, "label": "Jubilee: Canary Wharf → Waterloo"},
+          {"type": "walk", "at": "WAT", "mins": 7, "label": "Change to National Rail"},
+          {"type": "rail", "at": "WAT", "from": "WAT", "to": "CLJ", "label": "Waterloo → Clapham Junction"},
+          {"type": "walk", "at": "CLJ", "mins": 4, "label": "Change platforms"},
+          {"type": "rail", "at": "CLJ", "from": "CLJ", "to": "WOH"}
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "name": "commute",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Should I take my usual commute or the backup? Live National Rail + TfL.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "tsx --env-file-if-exists=.env src/server.ts",
+    "dev": "tsx watch --env-file-if-exists=.env src/server.ts",
+    "demo": "RAIL_SOURCE=mock TFL_SOURCE=mock tsx src/server.ts",
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@capacitor/android": "8.6.2",
+    "@capacitor/core": "8.6.2",
+    "fast-xml-parser": "^5.0.0",
+    "tsx": "^4.23.15"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "8.6.2",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
+  }
+}

@@ -1,0 +1,472 @@
+// Commute Check front end. Talks to /api/commute and renders the decision.
+
+const $ = (id) => document.getElementById(id);
+const REFRESH_MS = 30_000;
+
+const LEVEL_WORD = { ok: 'Good', warn: 'Watch', bad: 'Problem', unknown: 'No data yet' };
+
+const store = {
+  get(key, fallback) {
+    try {
+      const v = localStorage.getItem(`commute.${key}`);
+      return v == null ? fallback : JSON.parse(v);
+    } catch {
+      return fallback;
+    }
+  },
+  set(key, value) {
+    try {
+      localStorage.setItem(`commute.${key}`, JSON.stringify(value));
+    } catch {
+      /* storage blocked: fine, settings just won't stick */
+    }
+  },
+};
+
+const state = {
+  period: null, // null = automatic (morning before noon)
+  train: null, // null = automatic
+  demo: store.get('demo', { on: false, at: '07:50', scenario: 'normal' }),
+  last: null,
+  timer: null,
+  loc: { on: store.get('locOn', false), fix: null, watch: null, sentAt: 0, sentFix: null, error: '' },
+  demoPlace: store.get('demoPlace', ''),
+  meta: null,
+};
+
+// ---------- location ----------
+
+const metres = (a, b) => {
+  const r = (d) => (d * Math.PI) / 180;
+  const h = Math.sin(r(b.lat - a.lat) / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(r(b.lon - a.lon) / 2) ** 2;
+  return 2 * 6371000 * Math.asin(Math.sqrt(h));
+};
+
+/** The last station the phone saw you at, so we can tell "on the train from X". */
+const lastPlace = {
+  get() {
+    const v = store.get('lastPlace', null);
+    return v && Date.now() - v.ts < 3 * 60 * 60 * 1000 ? v : null;
+  },
+  set(id) {
+    store.set('lastPlace', { id, ts: Date.now() });
+  },
+};
+
+function startLocation() {
+  if (!('geolocation' in navigator)) {
+    state.loc.error = "This browser can't share location.";
+    return renderWhere();
+  }
+  if (!window.isSecureContext) {
+    state.loc.error = 'Location only works over HTTPS (or on localhost). See the README for using it on your phone.';
+    return renderWhere();
+  }
+  state.loc.error = '';
+  stopLocation();
+  state.loc.watch = navigator.geolocation.watchPosition(
+    (p) => {
+      state.loc.fix = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy };
+      state.loc.error = '';
+      // Re-check when you've moved 150 m, or it's been 30 s.
+      const moved = state.loc.sentFix ? metres(state.loc.sentFix, state.loc.fix) : Infinity;
+      if (moved > 150 || Date.now() - state.loc.sentAt > REFRESH_MS) load({ quiet: true });
+    },
+    (err) => {
+      state.loc.error = err.code === 1 ? 'Location permission was refused. Allow it in your browser settings.' : `Couldn't get your location (${err.message}).`;
+      renderWhere();
+    },
+    { enableHighAccuracy: true, maximumAge: 15_000, timeout: 30_000 },
+  );
+}
+
+function stopLocation() {
+  if (state.loc.watch != null) navigator.geolocation.clearWatch(state.loc.watch);
+  state.loc.watch = null;
+}
+
+/** Location to send: a demo place in demo mode, otherwise the real fix. */
+function currentPosition() {
+  if (state.demo.on && state.demoPlace) {
+    const period = Number(state.demo.at.slice(0, 2)) < 12 ? 'morning' : 'evening';
+    const p = (state.meta?.demoPlaces?.[period] ?? []).find((x) => x.id === state.demoPlace);
+    if (p) return { lat: p.lat, lon: p.lon, acc: 10, last: p.last, lastAge: p.last ? 10 : undefined };
+  }
+  if (!state.demo.on && state.loc.on && state.loc.fix) {
+    const lp = lastPlace.get();
+    return { ...state.loc.fix, last: lp?.id, lastAge: lp ? Math.round((Date.now() - lp.ts) / 60000) : undefined };
+  }
+  return null;
+}
+
+// Links like /?at=07:55&scenario=sparse open straight into demo mode.
+{
+  const qs = new URLSearchParams(location.search);
+  if (qs.has('at')) state.demo = { on: true, at: qs.get('at'), scenario: qs.get('scenario') || 'normal' };
+}
+
+const hhmm = (mins) => {
+  if (mins == null || !Number.isFinite(mins)) return '--:--';
+  const t = Math.round(mins);
+  return `${String(Math.floor(t / 60) % 24).padStart(2, '0')}:${String(((t % 60) + 60) % 60).padStart(2, '0')}`;
+};
+
+const esc = (s) =>
+  String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+// ---------- data ----------
+
+async function load({ quiet = false } = {}) {
+  const params = new URLSearchParams();
+  if (state.period) params.set('period', state.period);
+  if (state.train) params.set('train', state.train);
+  if (state.demo.on) {
+    params.set('demo', '1');
+    params.set('at', state.demo.at);
+    params.set('scenario', state.demo.scenario);
+  }
+  const pos = currentPosition();
+  if (pos) {
+    params.set('lat', pos.lat.toFixed(5));
+    params.set('lon', pos.lon.toFixed(5));
+    if (pos.acc != null) params.set('acc', String(Math.round(pos.acc)));
+    if (pos.last) params.set('last', pos.last);
+    if (pos.lastAge != null) params.set('lastAge', String(pos.lastAge));
+    state.loc.sentAt = Date.now();
+    state.loc.sentFix = { lat: pos.lat, lon: pos.lon };
+  }
+  const btn = $('refresh');
+  btn.classList.add('spinning');
+  if (!quiet) $('status-line').textContent = 'Checking live data…';
+  try {
+    const res = await fetch(`/api/commute?${params}`, { cache: 'no-store' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    state.last = data;
+    // Remember stations you've been at (real location only).
+    const p = data.position;
+    if (p?.place && !state.demo.on && ['origin', 'at', 'arrived'].includes(p.kind)) lastPlace.set(p.place);
+    render(data);
+  } catch (err) {
+    $('status-line').textContent = `Couldn't reach the server (${err.message}). Showing the last result.`;
+  } finally {
+    btn.classList.remove('spinning');
+  }
+}
+
+function schedule() {
+  clearInterval(state.timer);
+  state.timer = setInterval(() => {
+    if (document.visibilityState === 'visible' && !state.demo.on) load({ quiet: true });
+  }, REFRESH_MS);
+}
+
+// ---------- render ----------
+
+function render(d) {
+  const clock = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  $('status-line').innerHTML =
+    `${esc(d.periodLabel)} · ${d.demo ? `demo time ${hhmm(d.now)}` : `updated ${clock}`}` +
+    (d.demo ? `<span class="demo-tag">Demo: ${esc(d.scenario)}</span>` : '');
+
+  for (const p of ['morning', 'evening']) $(`p-${p}`).setAttribute('aria-pressed', String(d.period === p));
+
+  renderWhere(d);
+  renderVerdict(d);
+  renderAnchors(d);
+  renderPlatform(d);
+  renderRoutes(d);
+  renderLines(d);
+
+  $('sources').textContent = `Trains: ${d.sources.rail}. Tube: ${d.sources.tfl}.`;
+  $('errors').innerHTML = d.errors.map((e) => `<li>${esc(e)}</li>`).join('');
+}
+
+function renderVerdict(d) {
+  const r = d.recommendation;
+  const el = $('verdict');
+  el.className = `verdict level-${r.level}`;
+  const pos = d.position;
+  const eyebrow = pos?.kind === 'onboard' && pos.train
+    ? `On the ${pos.train} from ${placeName(pos.from)}`
+    : pos && pos.kind !== 'before'
+      ? pos.description
+      : d.notice
+    ? 'Nothing to plan'
+    : d.enRoute
+      ? `On the ${d.anchorTime}`
+      : d.anchorTime
+        ? `For the ${d.anchorTime}`
+        : '';
+  $('verdict-eyebrow').textContent = eyebrow;
+  $('verdict-headline').textContent = r.headline;
+  $('verdict-detail').textContent = d.notice || r.detail;
+}
+
+function placeName(id) {
+  return { WOH: 'Woldingham', LBG: 'London Bridge', CWF: 'Canary Wharf', VIC: 'Victoria', CLJ: 'Clapham Junction', WAT: 'Waterloo', ZFD: 'Farringdon', BANK: 'Bank', WSM: 'Westminster' }[id] ?? id;
+}
+
+function renderWhere(d = state.last) {
+  const btn = $('loc-btn');
+  const sel = $('demo-place');
+  const demo = state.demo.on;
+  btn.hidden = demo;
+  sel.hidden = !demo;
+  btn.setAttribute('aria-pressed', String(state.loc.on));
+  btn.textContent = state.loc.on ? 'Location on' : 'Use my location';
+
+  const desc = $('where-desc');
+  const pos = d?.position;
+  if (state.loc.error && !demo) {
+    desc.innerHTML = `${esc(state.loc.error)}`;
+  } else if (pos) {
+    const sub =
+      pos.kind === 'before' && pos.leaveBy ? `Leave by ${pos.leaveBy}` :
+      pos.kind === 'onboard' && pos.train ? `Looks like the ${pos.train} from ${placeName(pos.from)}` :
+      pos.kind === 'transit' ? 'Between stations' : '';
+    desc.innerHTML = `${esc(pos.description)}${sub ? `<small>${esc(sub)}</small>` : ''}`;
+  } else if (demo) {
+    desc.textContent = 'Pick a pretend location to see advice from there.';
+  } else if (state.loc.on) {
+    desc.textContent = 'Finding you…';
+  } else {
+    desc.textContent = 'Turn on location to get advice for where you are right now.';
+  }
+}
+
+function fillDemoPlaces() {
+  const sel = $('demo-place');
+  const period = Number(state.demo.at.slice(0, 2)) < 12 ? 'morning' : 'evening';
+  const places = state.meta?.demoPlaces?.[period] ?? [];
+  sel.innerHTML = `<option value="">No location</option>` +
+    places.map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join('');
+  if (!places.some((p) => p.id === state.demoPlace)) state.demoPlace = '';
+  sel.value = state.demoPlace;
+}
+
+function anchorStatus(a, now) {
+  if (!a.found) {
+    const [h, m] = a.std.split(':').map(Number);
+    return h * 60 + m < now
+      ? { text: 'Already left', sub: '' }
+      : { text: 'Not on the board yet', sub: 'Boards show about 2 hours ahead' };
+  }
+  if (a.cancelled) return { text: 'Cancelled', sub: a.reason || '' };
+  if (a.etd === 'On time') return { text: 'On time', sub: a.platform ? `Platform ${a.platform}` : '' };
+  if (a.etd === 'Delayed') return { text: 'Delayed', sub: a.reason || 'No estimate yet' };
+  return {
+    text: `Expected ${a.etd}`,
+    sub: [a.delayMins ? `${a.delayMins} min late` : '', a.platform ? `Platform ${a.platform}` : '', a.reason || '']
+      .filter(Boolean)
+      .join(' · '),
+  };
+}
+
+function renderAnchors(d) {
+  $('trains-hint').textContent = state.train ? 'Picked by you, tap again for automatic' : 'Tap to plan for a specific train';
+  $('anchors').innerHTML = d.anchors
+    .map((a) => {
+      const st = anchorStatus(a, d.now);
+      return `<li><button type="button" class="anchor level-${a.level}" data-train="${esc(a.std)}" aria-pressed="${a.selected}">
+        <span class="time">${esc(a.std)}</span>
+        <span class="anchor-info"><strong>${esc(st.text)}</strong>${st.sub ? `<small>${esc(st.sub)}</small>` : ''}</span>
+        ${st.text === 'Already left' ? '' : `<span class="pill">${LEVEL_WORD[a.level]}</span>`}
+      </button></li>`;
+    })
+    .join('');
+}
+
+function renderPlatform(d) {
+  // Crowding on the route we're recommending (falls back to the usual route).
+  const rec = d.routes.find((r) => r.id === d.recommendation.routeId);
+  const leg = rec?.legs.find((l) => l.window) ?? d.routes[0]?.legs.find((l) => l.window);
+  const box = $('platform');
+  if (!leg) {
+    $('platform-where').textContent = '';
+    box.innerHTML = `<p class="empty">No platform to check right now.</p>`;
+    return;
+  }
+  $('platform-where').textContent = leg.label;
+  const w = leg.window;
+  if (w.count == null) {
+    const note = leg.notes.find((n) => n.startsWith('Train count')) ?? '';
+    box.innerHTML = `<p class="empty">You'd reach the platform at <span class="time">${hhmm(w.platformEta)}</span>. ${esc(note)}.</p>`;
+    return;
+  }
+  const level = w.count < w.minRequired ? 'bad' : 'ok';
+  const when = w.estimated
+    ? `in the next ${w.windowMins} min (you're nearly there, so this is based on how often trains are coming)`
+    : `in the ${w.windowMins} min before you reach the platform at ${hhmm(w.platformEta)}`;
+  box.innerHTML = `<div class="crowd level-${level}">
+      <span class="crowd-num">${w.count}</span>
+      <p class="crowd-text"><strong>${level === 'ok' ? 'Should be room' : 'Likely to be packed'}</strong>
+        <span>Trains ${esc(when)}. Want ${w.minRequired} or more.${w.biggestGapMins != null ? ` Biggest gap ${w.biggestGapMins} min.` : ''}</span></p>
+      <div class="timeline">${timelineSvg(w, d.now)}</div>
+    </div>`;
+}
+
+/** A to-scale strip: the counting window shaded, each train a dot, your arrival a dashed line. */
+function timelineSvg(w, now) {
+  const start = w.estimated ? now : w.platformEta - w.windowMins;
+  const end = Math.max(w.estimated ? now + w.windowMins : w.platformEta, w.platformEta) + 4;
+  const W = 340, H = 58, padL = 6, padR = 6, axisY = 32;
+  const x = (m) => padL + ((m - start) / (end - start)) * (W - padL - padR);
+  const winEnd = w.estimated ? now + w.windowMins : w.platformEta;
+  let ticks = '';
+  for (let m = Math.ceil(start); m <= end; m++) {
+    const major = m % 5 === 0;
+    ticks += `<line class="tl-tick" x1="${x(m)}" x2="${x(m)}" y1="${axisY - (major ? 6 : 3)}" y2="${axisY + (major ? 6 : 3)}"/>`;
+    if (major) ticks += `<text class="tl-label" x="${x(m)}" y="${H - 4}" text-anchor="middle">${hhmm(m)}</text>`;
+  }
+  const trains = w.trainsInWindow.map((t) => `<circle class="tl-train" cx="${x(t)}" cy="${axisY}" r="6"><title>${hhmm(t)}</title></circle>`).join('');
+  const next = w.nextAfter != null && w.nextAfter <= end
+    ? `<circle class="tl-train-out" cx="${x(w.nextAfter)}" cy="${axisY}" r="5"><title>Next after you arrive: ${hhmm(w.nextAfter)}</title></circle>`
+    : '';
+  const etaX = x(w.platformEta);
+  const anchor = etaX > W - 40 ? 'end' : 'middle';
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${w.count} trains in the counting window">
+    <rect class="tl-window" x="${x(start)}" y="${axisY - 14}" width="${x(winEnd) - x(start)}" height="28" rx="6"/>
+    <line class="tl-axis" x1="${padL}" x2="${W - padR}" y1="${axisY}" y2="${axisY}"/>
+    ${ticks}${trains}${next}
+    <line class="tl-eta" x1="${etaX}" x2="${etaX}" y1="14" y2="${axisY + 14}"/>
+    <text class="tl-eta-label" x="${etaX}" y="11" text-anchor="${anchor}" dx="${anchor === 'end' ? -4 : 0}">You ${hhmm(w.platformEta)}</text>
+  </svg>`;
+}
+
+function legTime(l) {
+  return l.depart != null ? hhmm(l.depart) : '';
+}
+
+function legDetail(l) {
+  const bits = [];
+  if (l.rail) {
+    const r = l.rail;
+    bits.push(`${r.std} ${r.etd === 'On time' ? 'on time' : r.etd}${r.platform ? ` · plat ${r.platform}` : ''}${r.operator ? ` · ${r.operator}` : ''}`);
+    if (r.arrivalAt) bits.push(`arrives ${r.arrivalAt}`);
+  } else if (l.arrive != null && l.type !== 'walk') {
+    bits.push(`arrive ~${hhmm(l.arrive)}`);
+  }
+  if (l.window && l.window.count != null) bits.push(`${l.window.count} trains in window`);
+  return bits.join(' · ');
+}
+
+function renderRoutes(d) {
+  const recId = d.recommendation.routeId;
+  const openIds = new Set([...document.querySelectorAll('.route[open]')].map((e) => e.dataset.id));
+  $('routes').innerHTML = d.routes
+    .map((r) => {
+      const isRec = r.id === recId;
+      return `<li><details class="route level-${r.level}${isRec ? ' recommended' : ''}" data-id="${esc(r.id)}" ${openIds.has(r.id) ? 'open' : ''}>
+        <summary>
+          <span class="dot" aria-hidden="true"></span>
+          <span class="route-name">${esc(r.name)}${isRec ? ' <span class="pill">Recommended</span>' : ''}
+            ${r.decideAt ? `<small>Switch at ${esc(r.decideAt)}</small>` : ''}</span>
+          <span class="route-arrive"><span class="time">${hhmm(r.arriveAt)}</span><small>arrive</small></span>
+          ${r.reasons.length ? `<ul class="route-reasons">${[...new Set(r.reasons)].map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+        </summary>
+        <ol class="legs">${r.legs
+          .map(
+            (l) => `<li class="leg level-${l.level}">
+              <span class="time">${legTime(l)}</span>
+              <span class="leg-rail" aria-hidden="true"></span>
+              <div class="leg-body"><p>${esc(l.label)}</p>
+                ${legDetail(l) ? `<small>${esc(legDetail(l))}</small>` : ''}
+                ${l.notes.map((n) => `<small class="note">${esc(n)}</small>`).join('')}
+              </div></li>`,
+          )
+          .join('')}</ol>
+      </details></li>`;
+    })
+    .join('');
+}
+
+function renderLines(d) {
+  const lvl = (sev) => ([10, 18, 19].includes(sev) ? 'ok' : [1, 2, 4, 6, 16, 20].includes(sev) ? 'bad' : 'warn');
+  $('lines').innerHTML = d.lines
+    .map(
+      (l) => `<li class="line-item level-${lvl(l.severity)}" title="${esc(l.reason || '')}">
+        <span class="dot" aria-hidden="true"></span>
+        <div><strong>${esc(l.name)}</strong><span>${esc(l.description)}</span></div></li>`,
+    )
+    .join('');
+  $('messages').innerHTML = d.messages.map((m) => `<li>${esc(m)}</li>`).join('');
+}
+
+// ---------- controls ----------
+
+function wire(meta) {
+  for (const btn of document.querySelectorAll('[data-period]')) {
+    btn.addEventListener('click', () => {
+      state.period = btn.dataset.period;
+      state.train = null;
+      load();
+    });
+  }
+  $('refresh').addEventListener('click', () => load());
+  $('loc-btn').addEventListener('click', () => {
+    state.loc.on = !state.loc.on;
+    store.set('locOn', state.loc.on);
+    if (state.loc.on) startLocation();
+    else {
+      stopLocation();
+      state.loc.fix = null;
+      load();
+    }
+    renderWhere();
+  });
+  $('demo-place').addEventListener('change', (e) => {
+    state.demoPlace = e.target.value;
+    store.set('demoPlace', state.demoPlace);
+    load();
+  });
+  $('anchors').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-train]');
+    if (!btn) return;
+    state.train = state.train === btn.dataset.train ? null : btn.dataset.train;
+    load();
+  });
+
+  const sel = $('demo-scenario');
+  sel.innerHTML = Object.entries(meta.scenarios)
+    .map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`)
+    .join('');
+  $('demo-on').checked = state.demo.on;
+  $('demo-at').value = state.demo.at;
+  sel.value = state.demo.scenario;
+  const onDemoChange = () => {
+    state.demo = { on: $('demo-on').checked, at: $('demo-at').value || '07:50', scenario: sel.value };
+    store.set('demo', state.demo);
+    fillDemoPlaces();
+    state.period = null;
+    state.train = null;
+    load();
+  };
+  for (const el of [$('demo-on'), $('demo-at'), sel]) el.addEventListener('change', onDemoChange);
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && !state.demo.on) load({ quiet: true });
+  });
+}
+
+async function start() {
+  let meta = { scenarios: { normal: 'Normal day' } };
+  try {
+    meta = await (await fetch('/api/meta')).json();
+  } catch {
+    /* offline: demo list stays minimal */
+  }
+  state.meta = meta;
+  {
+    const qs = new URLSearchParams(location.search);
+    if (qs.has('place')) state.demoPlace = qs.get('place');
+  }
+  wire(meta);
+  fillDemoPlaces();
+  if (state.loc.on && !state.demo.on) startLocation();
+  await load();
+  schedule();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
+
+start();

@@ -1,0 +1,8 @@
+{
+  "appId": "uk.commutecheck.app",
+  "appName": "Commute Check",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": false
+  }
+}
