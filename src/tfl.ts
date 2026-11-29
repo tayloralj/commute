@@ -1,6 +1,6 @@
 // TfL Unified API. Works anonymously at a low rate limit; set TFL_APP_KEY for more.
 
-import type { LineStatus, TflSource, TubeArrival } from './types.ts';
+import type { LineStatus, StationBusyness, StationDisruption, TflSource, TubeArrival } from './types.ts';
 import { londonMinutes } from './time.ts';
 
 const BASE = 'https://api.tfl.gov.uk';
@@ -27,6 +27,34 @@ export class TflLiveSource implements TflSource {
       platformName: a.platformName ?? '',
       destination: a.destinationName ?? a.towards ?? '',
       expected: londonMinutes(new Date(a.expectedArrival)),
+      vehicleId: a.vehicleId ? `${a.vehicleId}` : undefined,
+    }));
+  }
+
+  async crowding(stopId: string): Promise<StationBusyness> {
+    const id = encodeURIComponent(stopId);
+    const day = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', weekday: 'short' }).format(new Date());
+    const [live, typical] = await Promise.all([this.get(`/crowding/${id}/Live`), this.get(`/crowding/${id}/${day}`)]);
+    const now = londonMinutes();
+    const band = (typical?.timeBands ?? []).find((b: any) => {
+      const [from, to] = String(b.timeBand).split('-');
+      const f = hm(from);
+      const t = hm(to) || 24 * 60;
+      return f != null && now >= f && now < t;
+    });
+    return {
+      live: live?.dataAvailable ? Number(live.percentageOfBaseline) : null,
+      typical: band ? Number(band.percentageOfBaseLine) : null,
+    };
+  }
+
+  async disruptions(stopIds: string[]): Promise<StationDisruption[]> {
+    const data: any[] = await this.get(`/StopPoint/${stopIds.map(encodeURIComponent).join(',')}/Disruption`);
+    return data.map((d) => ({
+      stop: d.stationAtcoCode || d.atcoCode || '',
+      name: d.commonName ?? '',
+      type: d.type ?? '',
+      description: d.description ?? '',
     }));
   }
 
@@ -48,6 +76,24 @@ export class TflLiveSource implements TflSource {
       };
     });
   }
+}
+
+const hm = (s: string | undefined) => {
+  const m = /^(\d{2}):(\d{2})$/.exec(s ?? '');
+  return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+};
+
+/**
+ * Does this disruption close the station (or part of it)? Lift and escalator
+ * outages don't stop you travelling, so they're ignored.
+ */
+export function closureLevel(d: StationDisruption): 'bad' | 'warn' | null {
+  const text = `${d.type} ${d.description}`;
+  if (/lift|escalator|toilet|step.free/i.test(text)) return null;
+  // Only the whole station counts as closed; an entrance or exit closing is a warning.
+  if (/\bstation (is |has |will be )?(now )?(been )?closed\b|no service/i.test(text)) return 'bad';
+  if (/closed|closure|restrict|queue/i.test(text)) return 'warn';
+  return null;
 }
 
 // TfL severities: 10 Good Service, 18 No Issues, 19 Information,

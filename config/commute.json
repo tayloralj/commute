@@ -4,7 +4,9 @@
     "delayBadMins": 10,
     "windowMins": 10,
     "minTrainsInWindow": 3,
-    "predictionHorizonMins": 27
+    "predictionHorizonMins": 27,
+    "busyWarnRatio": 1.25,
+    "busyBadRatio": 1.6
   },
   "stations": {
     "WOH": "Woldingham",
@@ -40,7 +42,7 @@
         "id": "main",
         "name": "London Bridge + Jubilee",
         "legs": [
-          {"type": "rail", "at": "WOH", "from": "WOH", "to": "LBG", "anchor": true},
+          {"type": "rail", "at": "WOH", "from": "WOH", "to": "LBG", "anchor": true, "lines": ["southern"]},
           {"type": "walk", "at": "LBG", "mins": 6, "label": "Change to Jubilee eastbound"},
           {"type": "tube", "at": "LBG", "line": "jubilee", "stop": "940GZZLULNB", "platform": "Eastbound", "rideMins": 4, "countTrains": true, "label": "Jubilee: London Bridge → Canary Wharf"}
         ]
@@ -50,7 +52,7 @@
         "name": "London Bridge, walk to Monument, DLR",
         "decideAt": "London Bridge",
         "legs": [
-          {"type": "rail", "at": "WOH", "from": "WOH", "to": "LBG", "anchor": true},
+          {"type": "rail", "at": "WOH", "from": "WOH", "to": "LBG", "anchor": true, "lines": ["southern"]},
           {"type": "walk", "at": "LBG", "mins": 12, "label": "Walk over the bridge to Monument/Bank DLR"},
           {"type": "tube", "at": "BANK", "line": "dlr", "stop": "940GZZDLBNK", "platform": "Platform", "destination": "Lewisham", "rideMins": 12, "label": "DLR: Bank → Canary Wharf", "assumedWaitMins": 3}
         ]
@@ -60,9 +62,9 @@
         "name": "Thameslink to Farringdon, Elizabeth line",
         "decideAt": "London Bridge",
         "legs": [
-          {"type": "rail", "at": "WOH", "from": "WOH", "to": "LBG", "anchor": true},
+          {"type": "rail", "at": "WOH", "from": "WOH", "to": "LBG", "anchor": true, "lines": ["southern"]},
           {"type": "walk", "at": "LBG", "mins": 4, "label": "Change to Thameslink northbound"},
-          {"type": "rail", "at": "LBG", "from": "LBG", "to": "ZFD", "label": "Thameslink: London Bridge → Farringdon"},
+          {"type": "rail", "at": "LBG", "from": "LBG", "to": "ZFD", "label": "Thameslink: London Bridge → Farringdon", "lines": ["thameslink"]},
           {"type": "walk", "at": "ZFD", "mins": 4, "label": "Change to Elizabeth line"},
           {"type": "line", "at": "ZFD", "lines": ["elizabeth"], "rideMins": 9, "waitMins": 3, "label": "Elizabeth line: Farringdon → Canary Wharf"}
         ]
@@ -72,7 +74,7 @@
         "name": "Victoria, District/Circle, Jubilee",
         "decideAt": "Woldingham (take a Victoria train)",
         "legs": [
-          {"type": "rail", "at": "WOH", "from": "WOH", "to": "VIC"},
+          {"type": "rail", "at": "WOH", "from": "WOH", "to": "VIC", "lines": ["southern"]},
           {"type": "walk", "at": "VIC", "mins": 5, "label": "Change to District/Circle eastbound"},
           {"type": "line", "at": "VIC", "lines": ["district", "circle"], "rideMins": 4, "waitMins": 3, "label": "District/Circle: Victoria → Westminster"},
           {"type": "walk", "at": "WSM", "mins": 3, "label": "Change to Jubilee"},
@@ -84,9 +86,9 @@
         "name": "Clapham Junction, Waterloo, Jubilee",
         "decideAt": "Woldingham (take a Victoria train)",
         "legs": [
-          {"type": "rail", "at": "WOH", "from": "WOH", "to": "CLJ"},
+          {"type": "rail", "at": "WOH", "from": "WOH", "to": "CLJ", "lines": ["southern"]},
           {"type": "walk", "at": "CLJ", "mins": 4, "label": "Change for Waterloo"},
-          {"type": "rail", "at": "CLJ", "from": "CLJ", "to": "WAT", "label": "Clapham Junction → Waterloo"},
+          {"type": "rail", "at": "CLJ", "from": "CLJ", "to": "WAT", "label": "Clapham Junction → Waterloo", "lines": ["south-western-railway"]},
           {"type": "walk", "at": "WAT", "mins": 7, "label": "Change to Jubilee eastbound"},
           {"type": "tube", "at": "WAT", "line": "jubilee", "stop": "940GZZLUWLO", "platform": "Eastbound", "rideMins": 10, "countTrains": true, "label": "Jubilee: Waterloo → Canary Wharf"}
         ]
@@ -109,7 +111,7 @@
         "legs": [
           {"type": "tube", "at": "CWF", "line": "jubilee", "stop": "940GZZLUCYF", "platform": "Westbound", "rideMins": 4, "countTrains": true, "label": "Jubilee: Canary Wharf → London Bridge"},
           {"type": "walk", "at": "LBG", "mins": 6, "label": "Change to National Rail"},
-          {"type": "rail", "at": "LBG", "from": "LBG", "to": "WOH", "anchor": true}
+          {"type": "rail", "at": "LBG", "from": "LBG", "to": "WOH", "anchor": true, "lines": ["southern"]}
         ]
       },
       {
@@ -119,7 +121,7 @@
         "legs": [
           {"type": "tube", "at": "CWF", "line": "dlr", "stop": "940GZZDLCAN", "platform": "Platform", "destination": "Bank", "rideMins": 12, "label": "DLR: Canary Wharf → Bank", "assumedWaitMins": 3},
           {"type": "walk", "at": "BANK", "mins": 12, "label": "Walk over the bridge to London Bridge"},
-          {"type": "rail", "at": "LBG", "from": "LBG", "to": "WOH", "anchor": true}
+          {"type": "rail", "at": "LBG", "from": "LBG", "to": "WOH", "anchor": true, "lines": ["southern"]}
         ]
       },
       {
@@ -129,9 +131,9 @@
         "legs": [
           {"type": "line", "at": "CWF", "lines": ["elizabeth"], "rideMins": 9, "waitMins": 3, "label": "Elizabeth line: Canary Wharf → Farringdon"},
           {"type": "walk", "at": "ZFD", "mins": 4, "label": "Change to Thameslink southbound"},
-          {"type": "rail", "at": "ZFD", "from": "ZFD", "to": "LBG", "label": "Thameslink: Farringdon → London Bridge"},
+          {"type": "rail", "at": "ZFD", "from": "ZFD", "to": "LBG", "label": "Thameslink: Farringdon → London Bridge", "lines": ["thameslink"]},
           {"type": "walk", "at": "LBG", "mins": 4, "label": "Change platforms"},
-          {"type": "rail", "at": "LBG", "from": "LBG", "to": "WOH", "anchor": true}
+          {"type": "rail", "at": "LBG", "from": "LBG", "to": "WOH", "anchor": true, "lines": ["southern"]}
         ]
       },
       {
@@ -143,7 +145,7 @@
           {"type": "walk", "at": "WSM", "mins": 3, "label": "Change to District/Circle"},
           {"type": "line", "at": "WSM", "lines": ["district", "circle"], "rideMins": 4, "waitMins": 3, "label": "District/Circle: Westminster → Victoria"},
           {"type": "walk", "at": "VIC", "mins": 5, "label": "Change to National Rail"},
-          {"type": "rail", "at": "VIC", "from": "VIC", "to": "WOH"}
+          {"type": "rail", "at": "VIC", "from": "VIC", "to": "WOH", "lines": ["southern"]}
         ]
       },
       {
@@ -153,9 +155,9 @@
         "legs": [
           {"type": "tube", "at": "CWF", "line": "jubilee", "stop": "940GZZLUCYF", "platform": "Westbound", "rideMins": 10, "countTrains": true, "label": "Jubilee: Canary Wharf → Waterloo"},
           {"type": "walk", "at": "WAT", "mins": 7, "label": "Change to National Rail"},
-          {"type": "rail", "at": "WAT", "from": "WAT", "to": "CLJ", "label": "Waterloo → Clapham Junction"},
+          {"type": "rail", "at": "WAT", "from": "WAT", "to": "CLJ", "label": "Waterloo → Clapham Junction", "lines": ["south-western-railway"]},
           {"type": "walk", "at": "CLJ", "mins": 4, "label": "Change platforms"},
-          {"type": "rail", "at": "CLJ", "from": "CLJ", "to": "WOH"}
+          {"type": "rail", "at": "CLJ", "from": "CLJ", "to": "WOH", "lines": ["southern"]}
         ]
       }
     ]

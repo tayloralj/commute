@@ -4,10 +4,11 @@ import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { OpenLdbwsSource, RailDataMarketplaceSource } from './darwin.ts';
 import { TflLiveSource } from './tfl.ts';
-import { MockRailSource, MockTflSource, SCENARIOS, isScenario, type Scenario } from './mock.ts';
+import { MockRailSource, MockTflSource, SCENARIOS, isScenario, mockGaps, type Scenario } from './mock.ts';
+import { JubileeLogger, MockHistory, type LogTarget } from './logger.ts';
 import { planCommute } from './planner.ts';
 import { londonMinutes, parseHHMM } from './time.ts';
-import type { Board, CommuteConfig, LineStatus, RailSource, TflSource, TubeArrival } from './types.ts';
+import type { Board, CommuteConfig, LineStatus, RailSource, StationBusyness, StationDisruption, TflSource, TubeArrival } from './types.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PUBLIC = join(ROOT, 'public');
@@ -50,6 +51,8 @@ class CachedTfl implements TflSource {
   private inner: TflSource;
   private arr = cached<TubeArrival[]>(20_000);
   private status = cached<LineStatus[]>(60_000);
+  private busy = cached<StationBusyness>(120_000);
+  private disr = cached<StationDisruption[]>(120_000);
   constructor(inner: TflSource) {
     this.inner = inner;
     this.name = inner.name;
@@ -59,6 +62,12 @@ class CachedTfl implements TflSource {
   }
   lineStatus(ids: string[]) {
     return this.status(ids.join(','), () => this.inner.lineStatus(ids));
+  }
+  crowding(stop: string) {
+    return this.busy(stop, () => this.inner.crowding!(stop));
+  }
+  disruptions(stops: string[]) {
+    return this.disr(stops.join(','), () => this.inner.disruptions!(stops));
   }
 }
 
@@ -115,6 +124,20 @@ async function loadConfig(): Promise<CommuteConfig> {
   return JSON.parse(await readFile(CONFIG, 'utf8'));
 }
 
+/** Every platform where we count trains, from the routes config. */
+function logTargets(config: CommuteConfig): LogTarget[] {
+  const out = new Map<string, LogTarget>();
+  for (const period of [config.morning, config.evening])
+    for (const r of period.routes)
+      for (const l of r.legs)
+        if (l.type === 'tube' && l.countTrains) out.set(`${l.stop}|${l.platform}`, { stop: l.stop, line: l.line, platform: l.platform });
+  return [...out.values()];
+}
+
+const LOGGER = LIVE_TFL && process.env.LOGGER !== 'off'
+  ? new JubileeLogger(LIVE_TFL, logTargets(await loadConfig()), process.env.DATA_DIR || undefined)
+  : null;
+
 // ---------- HTTP ----------
 
 const MIME: Record<string, string> = {
@@ -150,6 +173,7 @@ async function planFromQuery(url: URL) {
   const rail = !demo && LIVE_RAIL ? LIVE_RAIL : new MockRailSource(now, scenario);
   const tfl = !demo && LIVE_TFL ? LIVE_TFL : new MockTflSource(now, scenario);
   const train = parseHHMM(url.searchParams.get('train') ?? undefined);
+  const history = !demo && LIVE_TFL ? LOGGER ?? undefined : new MockHistory(now, mockGaps('jubilee', scenario));
   const num = (k: string) => {
     const v = url.searchParams.get(k);
     return v == null || v === '' || !Number.isFinite(Number(v)) ? undefined : Number(v);
@@ -165,7 +189,7 @@ async function planFromQuery(url: URL) {
           lastPlaceAgeMins: num('lastAge'),
         }
       : undefined;
-  const result = await planCommute({ config: await loadConfig(), period, now, train, position, rail, tfl });
+  const result = await planCommute({ config: await loadConfig(), period, now, train, position, history, rail, tfl });
   return { ...result, demo, scenario };
 }
 
@@ -203,6 +227,7 @@ const server = createServer(async (req, res) => {
       return res.end();
     }
     if (url.pathname === '/api/health') return json(res, 200, { ok: true });
+    if (url.pathname === '/api/logger') return json(res, 200, LOGGER?.stats() ?? { running: false });
     if (url.pathname === '/api/commute') return json(res, 200, await planFromQuery(url));
     if (url.pathname === '/api/notify') return json(res, 200, notification(await planFromQuery(url)));
     if (url.pathname === '/api/meta')
@@ -226,6 +251,8 @@ const server = createServer(async (req, res) => {
     json(res, 500, { error: err instanceof Error ? err.message : String(err) });
   }
 });
+
+await LOGGER?.start();
 
 server.listen(PORT, () => {
   console.log(`Commute checker on http://localhost:${PORT}`);

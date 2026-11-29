@@ -7,9 +7,9 @@ import type {
   TubeArrival, TubeLeg, TubeWindow,
 } from './types.ts';
 import { fmtHHMM, parseHHMM } from './time.ts';
-import { severityLevel } from './tfl.ts';
+import { closureLevel, severityLevel } from './tfl.ts';
 import { distanceM, resolvePosition } from './position.ts';
-import type { PositionInput, PositionResult } from './types.ts';
+import type { PassHistory, PositionInput, PositionResult, StationBusyness, StationDisruption } from './types.ts';
 
 const RANK: Record<Level, number> = { bad: 3, warn: 2, unknown: 1, ok: 0 };
 const worst = (levels: Level[]): Level =>
@@ -23,6 +23,8 @@ export interface PlanInput {
   train?: number | null;
   /** Where you are right now, if the phone shared its location. */
   position?: PositionInput;
+  /** Trains actually seen (the logger), to count the part of the window that's already gone. */
+  history?: PassHistory;
   rail: RailSource;
   tfl: TflSource;
 }
@@ -32,6 +34,8 @@ interface Data {
   arrBoards: Map<string, Board>; // only fetched once the planned train has left
   arrivals: Map<string, TubeArrival[]>;
   lines: Map<string, LineStatus>;
+  busy: Map<string, StationBusyness>;
+  disruptions: StationDisruption[];
   errors: string[];
 }
 
@@ -99,26 +103,38 @@ export function trainsAt(arrivals: TubeArrival[], leg: Pick<TubeLeg, 'line' | 'p
  * How many trains call at your platform in the `windowMins` before you get there.
  * More trains just before you = fewer people waiting = space on the train.
  */
-export function tubeWindow(trains: number[], platformEta: number, now: number, t: Thresholds): TubeWindow {
+export function tubeWindow(
+  trains: number[], platformEta: number, now: number, t: Thresholds,
+  observed: number[] | null = null, typical: number | null = null,
+): TubeWindow {
   const base = {
     platformEta,
     windowMins: t.windowMins,
     minRequired: t.minTrainsInWindow,
+    typical,
   };
   if (platformEta - now > t.predictionHorizonMins) {
-    return { ...base, count: null, estimated: false, trainsInWindow: [], nextAfter: null, biggestGapMins: null };
+    return { ...base, count: null, estimated: false, trainsInWindow: [], nextAfter: null, biggestGapMins: null, observed: [] };
   }
   let from = platformEta - t.windowMins;
   let to = platformEta;
   let estimated = false;
-  if (from < now) {
-    // Part of the window is already in the past and TfL doesn't show trains that
-    // have gone. Use the next windowMins of service as a proxy for frequency.
-    from = now;
-    to = now + t.windowMins;
-    estimated = true;
+  let seen: number[] = [];
+  let inWindow: number[];
+  if (from < now && observed) {
+    // Part of the window is already in the past: use the trains the logger saw go through.
+    seen = observed.filter((x) => x >= from && x < now);
+    inWindow = [...seen, ...trains.filter((x) => x >= now && x < to)];
+  } else {
+    if (from < now) {
+      // No record of the past few minutes. TfL doesn't show trains that have gone,
+      // so use the next windowMins of service as a proxy for frequency.
+      from = now;
+      to = now + t.windowMins;
+      estimated = true;
+    }
+    inWindow = trains.filter((x) => x >= from && x < to);
   }
-  const inWindow = trains.filter((x) => x >= from && x < to);
   const nextAfter = trains.find((x) => x >= platformEta) ?? null;
   const points = [from, ...inWindow, to];
   let biggestGap = 0;
@@ -128,6 +144,7 @@ export function tubeWindow(trains: number[], platformEta: number, now: number, t
     count: inWindow.length,
     estimated,
     trainsInWindow: inWindow,
+    observed: seen,
     nextAfter,
     biggestGapMins: Math.round(biggestGap * 10) / 10,
   };
@@ -186,9 +203,24 @@ function simulateLeg(
     case 'line':
       return simulateLineLeg(leg, clock, data);
     case 'tube':
-      return simulateTubeLeg(leg, clock, data, input.now, t);
-    case 'rail':
-      return simulateRailLeg(leg, clock, anchorTime, data, input, stations, t, pinnedStd);
+      return simulateTubeLeg(leg, clock, data, input, t);
+    case 'rail': {
+      const r = simulateRailLeg(leg, clock, anchorTime, data, input, stations, t, pinnedStd);
+      applyOperatorStatus(leg, r.result, data);
+      return r;
+    }
+  }
+}
+
+/** Network-wide status for the train company (from TfL), e.g. "Southern: Severe Delays". */
+function applyOperatorStatus(leg: RailLeg, result: LegResult, data: Data) {
+  for (const id of leg.lines ?? []) {
+    const ls = data.lines.get(id);
+    if (!ls) continue;
+    const l = severityLevel(ls.severity);
+    if (l === 'ok') continue;
+    result.level = result.level === 'unknown' ? l : worst([result.level, l]);
+    result.notes.push(`${ls.name}: ${ls.description}${ls.reason ? `. ${ls.reason.trim()}` : ''}`);
   }
 }
 
@@ -205,7 +237,10 @@ function simulateLineLeg(leg: Extract<Leg, { type: 'line' }>, clock: number | nu
   };
 }
 
-function simulateTubeLeg(leg: TubeLeg, clock: number | null, data: Data, now: number, t: Thresholds) {
+function simulateTubeLeg(leg: TubeLeg, clock: number | null, data: Data, input: PlanInput, t: Thresholds) {
+  const now = input.now;
+  const stationName = (leg.at && input.config.places[leg.at]?.name) || 'The station';
+  let busy: LegResult['busy'];
   const label = leg.label ?? `${leg.line} from ${leg.stop}`;
   const notes: string[] = [];
   const levels: Level[] = [];
@@ -219,6 +254,14 @@ function simulateTubeLeg(leg: TubeLeg, clock: number | null, data: Data, now: nu
     levels.push('unknown');
   }
 
+  // Station closed or partly closed?
+  for (const d of data.disruptions.filter((x) => x.stop === leg.stop)) {
+    const l = closureLevel(d);
+    if (!l) continue;
+    levels.push(l);
+    notes.push(`${d.name || stationName}: ${d.description.trim()}`);
+  }
+
   const arrivals = data.arrivals.get(leg.stop);
   const trains = arrivals ? trainsAt(arrivals, leg) : [];
   let window: TubeWindow | undefined;
@@ -229,7 +272,24 @@ function simulateTubeLeg(leg: TubeLeg, clock: number | null, data: Data, now: nu
   } else if (clock != null) {
     const inRange = clock - now <= t.predictionHorizonMins;
     if (leg.countTrains) {
-      window = tubeWindow(trains, clock, now, t);
+      const observed = input.history?.passes(leg.stop, leg.line, leg.platform, clock - t.windowMins, now) ?? null;
+      const typical = input.history?.typical(leg.stop, leg.line, leg.platform, clock, t.windowMins) ?? null;
+      window = tubeWindow(trains, clock, now, t, observed, typical);
+
+      // Live station busyness only says something about the platform if you're nearly there.
+      const b = data.busy.get(leg.stop);
+      if (b?.live != null && b.typical != null && b.typical >= 0.05 && clock - now <= 20) {
+        const ratio = b.live / b.typical;
+        busy = { name: stationName, ratio: Math.round(ratio * 100) / 100, live: b.live, typical: b.typical };
+        const pct = Math.round((ratio - 1) * 100);
+        if (ratio >= t.busyBadRatio) {
+          levels.push('bad');
+          notes.push(`${stationName} is ${pct}% busier than usual for this time`);
+        } else if (ratio >= t.busyWarnRatio) {
+          levels.push('warn');
+          notes.push(`${stationName} is ${pct}% busier than usual for this time`);
+        }
+      }
       if (window.count == null) {
         notes.push(`Train count available from about ${fmtHHMM(clock - t.predictionHorizonMins)} (TfL only predicts ~${t.predictionHorizonMins} min ahead)`);
       } else if (window.count < window.minRequired) {
@@ -255,7 +315,7 @@ function simulateTubeLeg(leg: TubeLeg, clock: number | null, data: Data, now: nu
     result: {
       type: 'tube' as const, label,
       level: worst(levels.filter((l) => l !== 'unknown').length ? levels.filter((l) => l !== 'unknown') : ['unknown']),
-      notes, depart: departAt ?? undefined, arrive: arrive ?? undefined, window,
+      notes, depart: departAt ?? undefined, arrive: arrive ?? undefined, window, busy,
     },
     clock: arrive,
   };
@@ -357,18 +417,25 @@ export function chooseAnchor(pc: PeriodConfig, now: number, requested?: number |
 async function fetchAll(pc: PeriodConfig, input: PlanInput, arrKeys: Set<string>): Promise<Data> {
   const railKeys = new Map<string, RailLeg>();
   const stops = new Set<string>();
+  const countStops = new Set<string>();
   const lineIds = new Set<string>();
   for (const r of pc.routes)
     for (const leg of r.legs) {
-      if (leg.type === 'rail') railKeys.set(boardKey(leg.from, leg.to), leg);
+      if (leg.type === 'rail') {
+        railKeys.set(boardKey(leg.from, leg.to), leg);
+        leg.lines?.forEach((l) => lineIds.add(l));
+      }
       if (leg.type === 'tube') {
         stops.add(leg.stop);
         lineIds.add(leg.line);
+        if (leg.countTrains) countStops.add(leg.stop);
       }
       if (leg.type === 'line') leg.lines.forEach((l) => lineIds.add(l));
     }
 
-  const data: Data = { boards: new Map(), arrBoards: new Map(), arrivals: new Map(), lines: new Map(), errors: [] };
+  const data: Data = {
+    boards: new Map(), arrBoards: new Map(), arrivals: new Map(), lines: new Map(), busy: new Map(), disruptions: [], errors: [],
+  };
   const tasks: Promise<void>[] = [];
   const record = (what: string) => (err: unknown) => {
     data.errors.push(`${what}: ${err instanceof Error ? err.message : String(err)}`);
@@ -382,6 +449,12 @@ async function fetchAll(pc: PeriodConfig, input: PlanInput, arrKeys: Set<string>
   }
   for (const stop of stops)
     tasks.push(input.tfl.arrivals(stop).then((a) => void data.arrivals.set(stop, a), record(`TfL arrivals ${stop}`)));
+  const tfl = input.tfl;
+  if (tfl.crowding)
+    for (const stop of countStops)
+      tasks.push(tfl.crowding(stop).then((b) => void data.busy.set(stop, b), record(`TfL busyness ${stop}`)));
+  if (tfl.disruptions && stops.size)
+    tasks.push(tfl.disruptions([...stops]).then((d) => void (data.disruptions = d), record('TfL station disruptions')));
   if (lineIds.size)
     tasks.push(
       input.tfl.lineStatus([...lineIds]).then((ls) => ls.forEach((l) => data.lines.set(l.id, l)), record('TfL line status')),
@@ -524,7 +597,12 @@ function baseResult(input: PlanInput, data: Data) {
     periodLabel: pc.label,
     now: input.now,
     lines: [...data.lines.values()],
-    messages: [...new Set([...data.boards.values()].flatMap((b) => b.messages))],
+    messages: [
+      ...new Set([
+        ...[...data.boards.values()].flatMap((b) => b.messages),
+        ...data.disruptions.filter((d) => closureLevel(d)).map((d) => `${d.name}: ${d.description.trim()}`),
+      ]),
+    ],
     sources: { rail: input.rail.name, tfl: input.tfl.name },
     errors: data.errors,
   };

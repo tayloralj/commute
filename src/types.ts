@@ -38,6 +38,28 @@ export interface TubeArrival {
   platformName: string; // e.g. "Eastbound - Platform 4"
   destination: string;
   expected: number; // London minutes (fractional)
+  vehicleId?: string; // lets the logger follow a train between polls
+}
+
+/** How busy a station is, as a fraction of its normal peak (TfL "percentage of baseline"). */
+export interface StationBusyness {
+  live: number | null; // right now
+  typical: number | null; // usual for this day of the week and 15-minute slot
+}
+
+export interface StationDisruption {
+  stop: string;
+  name: string;
+  type: string;
+  description: string;
+}
+
+/** Trains actually seen passing a platform (from the logger). */
+export interface PassHistory {
+  /** London-minute times of trains seen in [from, to), or null if we weren't watching then. */
+  passes(stop: string, line: string, platform: string, from: number, to: number): number[] | null;
+  /** Average trains per `windowMins` before `at` on recent weekdays, or null without enough history. */
+  typical(stop: string, line: string, platform: string, at: number, windowMins: number): number | null;
 }
 
 export interface LineStatus {
@@ -64,6 +86,8 @@ export interface TflSource {
   name: string;
   arrivals(stopId: string): Promise<TubeArrival[]>;
   lineStatus(lineIds: string[]): Promise<LineStatus[]>;
+  crowding?(stopId: string): Promise<StationBusyness>;
+  disruptions?(stopIds: string[]): Promise<StationDisruption[]>;
 }
 
 // ---------- Config ----------
@@ -79,6 +103,7 @@ export interface RailLeg extends LegBase {
   to: string; // CRS
   label?: string;
   anchor?: boolean; // the leg that uses the period's planned train times
+  lines?: string[]; // TfL ids for the train operator's status, e.g. ["southern"]
 }
 
 export interface TubeLeg extends LegBase {
@@ -142,6 +167,8 @@ export interface Thresholds {
   windowMins: number;
   minTrainsInWindow: number;
   predictionHorizonMins: number;
+  busyWarnRatio: number; // station this much busier than usual = watch
+  busyBadRatio: number; // ...or this much = problem
 }
 
 export interface CommuteConfig {
@@ -200,6 +227,7 @@ export interface LegResult {
     arrivalAt?: string; // "HH:MM" estimated at the leg's destination
   };
   window?: TubeWindow;
+  busy?: { name: string; ratio: number; live: number; typical: number };
 }
 
 export interface TubeWindow {
@@ -211,6 +239,8 @@ export interface TubeWindow {
   trainsInWindow: number[]; // London minutes
   nextAfter: number | null;
   biggestGapMins: number | null;
+  observed: number[]; // trains in the window the logger actually saw pass
+  typical: number | null; // what the count usually is at this time
 }
 
 export interface RouteResult {

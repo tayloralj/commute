@@ -1,5 +1,5 @@
 // Cache the app shell so it opens instantly (and offline). Live data is always fetched fresh.
-const CACHE = 'commute-v2';
+const CACHE = 'commute-v3';
 const SHELL = ['/', '/index.html', '/style.css', '/app.js', '/icon.svg', '/manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {

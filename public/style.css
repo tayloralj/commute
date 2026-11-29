@@ -236,3 +236,7 @@ button, input, select { font: inherit; color: inherit; }
 /* Background alerts (Android app only) */
 .alerts-status { margin: 10px 0 0; font-size: 0.85rem; }
 .alerts-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+
+.tl-seen { opacity: 0.45; }
+.tl-now { stroke: var(--muted); stroke-width: 1.5; }
+.busy-line { grid-column: 1 / -1; margin: 8px 0 0; display: flex; align-items: center; gap: 8px; font-size: 0.85rem; }

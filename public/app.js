@@ -273,6 +273,7 @@ function anchorStatus(a, now) {
 }
 
 function renderAnchors(d) {
+  $('anchors').closest('section').hidden = d.anchors.length === 0;
   $('trains-hint').textContent = state.train ? 'Picked by you, tap again for automatic' : 'Tap to plan for a specific train';
   $('anchors').innerHTML = d.anchors
     .map((a) => {
@@ -303,16 +304,32 @@ function renderPlatform(d) {
     box.innerHTML = `<p class="empty">You'd reach the platform at <span class="time">${hhmm(w.platformEta)}</span>. ${esc(note)}.</p>`;
     return;
   }
-  const level = w.count < w.minRequired ? 'bad' : 'ok';
+  const busyBad = leg.busy && leg.busy.ratio >= 1.6;
+  const level = w.count < w.minRequired || busyBad ? 'bad' : leg.busy && leg.busy.ratio >= 1.25 ? 'warn' : 'ok';
+  const seen = w.observed?.length ?? 0;
   const when = w.estimated
     ? `in the next ${w.windowMins} min (you're nearly there, so this is based on how often trains are coming)`
-    : `in the ${w.windowMins} min before you reach the platform at ${hhmm(w.platformEta)}`;
+    : `in the ${w.windowMins} min before you reach the platform at ${hhmm(w.platformEta)}${seen ? ` (${seen} already through, ${w.count - seen} due)` : ''}`;
+  const extras = [];
+  if (w.typical != null) extras.push(`Usually about ${w.typical} at this time.`);
+  if (w.biggestGapMins != null) extras.push(`Biggest gap ${w.biggestGapMins} min.`);
+  const busyLine = leg.busy
+    ? `<p class="busy-line level-${leg.busy.ratio >= 1.6 ? 'bad' : leg.busy.ratio >= 1.25 ? 'warn' : 'ok'}"><span class="dot" aria-hidden="true"></span>${esc(busyText(leg.busy))}</p>`
+    : '';
   box.innerHTML = `<div class="crowd level-${level}">
       <span class="crowd-num">${w.count}</span>
-      <p class="crowd-text"><strong>${level === 'ok' ? 'Should be room' : 'Likely to be packed'}</strong>
-        <span>Trains ${esc(when)}. Want ${w.minRequired} or more.${w.biggestGapMins != null ? ` Biggest gap ${w.biggestGapMins} min.` : ''}</span></p>
+      <p class="crowd-text"><strong>${level === 'ok' ? 'Should be room' : level === 'warn' ? 'Could be busy' : 'Likely to be packed'}</strong>
+        <span>Trains ${esc(when)}. Want ${w.minRequired} or more. ${esc(extras.join(' '))}</span></p>
       <div class="timeline">${timelineSvg(w, d.now)}</div>
+      ${busyLine}
     </div>`;
+}
+
+function busyText(b) {
+  const pct = Math.round((b.ratio - 1) * 100);
+  if (pct >= 5) return `${b.name} station is ${pct}% busier than usual right now`;
+  if (pct <= -5) return `${b.name} station is ${-pct}% quieter than usual right now`;
+  return `${b.name} station is about as busy as usual`;
 }
 
 /** A to-scale strip: the counting window shaded, each train a dot, your arrival a dashed line. */
@@ -328,7 +345,15 @@ function timelineSvg(w, now) {
     ticks += `<line class="tl-tick" x1="${x(m)}" x2="${x(m)}" y1="${axisY - (major ? 6 : 3)}" y2="${axisY + (major ? 6 : 3)}"/>`;
     if (major) ticks += `<text class="tl-label" x="${x(m)}" y="${H - 4}" text-anchor="middle">${hhmm(m)}</text>`;
   }
-  const trains = w.trainsInWindow.map((t) => `<circle class="tl-train" cx="${x(t)}" cy="${axisY}" r="6"><title>${hhmm(t)}</title></circle>`).join('');
+  const seenSet = new Set(w.observed ?? []);
+  const trains = w.trainsInWindow
+    .map((t) => seenSet.has(t)
+      ? `<circle class="tl-train tl-seen" cx="${x(t)}" cy="${axisY}" r="6"><title>Went through at ${hhmm(t)}</title></circle>`
+      : `<circle class="tl-train" cx="${x(t)}" cy="${axisY}" r="6"><title>Due ${hhmm(t)}</title></circle>`)
+    .join('');
+  const nowMark = !w.estimated && now > start && now < w.platformEta
+    ? `<line class="tl-now" x1="${x(now)}" x2="${x(now)}" y1="${axisY - 12}" y2="${axisY + 12}"/><text class="tl-label" x="${x(now)}" y="${axisY - 15}" text-anchor="middle">now</text>`
+    : '';
   const next = w.nextAfter != null && w.nextAfter <= end
     ? `<circle class="tl-train-out" cx="${x(w.nextAfter)}" cy="${axisY}" r="5"><title>Next after you arrive: ${hhmm(w.nextAfter)}</title></circle>`
     : '';
@@ -337,7 +362,7 @@ function timelineSvg(w, now) {
   return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${w.count} trains in the counting window">
     <rect class="tl-window" x="${x(start)}" y="${axisY - 14}" width="${x(winEnd) - x(start)}" height="28" rx="6"/>
     <line class="tl-axis" x1="${padL}" x2="${W - padR}" y1="${axisY}" y2="${axisY}"/>
-    ${ticks}${trains}${next}
+    ${ticks}${nowMark}${trains}${next}
     <line class="tl-eta" x1="${etaX}" x2="${etaX}" y1="14" y2="${axisY + 14}"/>
     <text class="tl-eta-label" x="${etaX}" y="11" text-anchor="${anchor}" dx="${anchor === 'end' ? -4 : 0}">You ${hhmm(w.platformEta)}</text>
   </svg>`;
@@ -357,6 +382,7 @@ function legDetail(l) {
     bits.push(`arrive ~${hhmm(l.arrive)}`);
   }
   if (l.window && l.window.count != null) bits.push(`${l.window.count} trains in window`);
+  if (l.busy) bits.push(busyText(l.busy));
   return bits.join(' · ');
 }
 

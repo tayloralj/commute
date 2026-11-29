@@ -106,6 +106,26 @@ fly secrets set DARWIN_TOKEN=...        # or RDM_API_KEY=... RDM_DEPBOARD_URL=..
 fly deploy
 ```
 
+## Extra TfL data (no keys needed)
+
+- **Station busyness:** live busyness at London Bridge, Westminster, Waterloo
+  and Canary Wharf compared with normal for that day and 15-minute slot.
+  25%+ busier → watch, 60%+ → problem. Only used when you're within 20 min of
+  the platform.
+- **Train operator status:** Southern, Thameslink and South Western Railway
+  status from TfL. Network-wide, so "Southern: severe delays" may not mean your
+  train, but it's a real signal before the National Rail key arrives.
+- **Station closures:** a closed station (e.g. London Bridge Underground shut
+  for overcrowding) makes that route a problem. A closed entrance is a warning.
+  Lift and escalator outages are ignored.
+- **Jubilee train logger:** the server polls every 30 s and records each train
+  through your platforms (London Bridge, Westminster, Waterloo eastbound and
+  Canary Wharf westbound) when it drops off the board. So "trains in the 10 min
+  before you arrive" uses trains that really went through plus trains that are
+  due, and after 3 weekdays of history it shows what's normal ("usually about 5").
+  History is kept for 28 days in `DATA_DIR` (a Fly volume at `/data`).
+  Status: `/api/logger`.
+
 ## How it decides
 
 Each route is walked leg by leg on a running clock using live data:

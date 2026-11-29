@@ -1,7 +1,7 @@
 // Realistic fake data so the app works before you have API keys, and so you
 // can try out bad days ("scenarios") on demand. Timetables are approximate.
 
-import type { Board, LineStatus, RailService, RailSource, TflSource, TubeArrival } from './types.ts';
+import type { Board, LineStatus, RailService, RailSource, StationBusyness, StationDisruption, TflSource, TubeArrival } from './types.ts';
 import { fmtHHMM } from './time.ts';
 
 export const SCENARIOS = {
@@ -11,6 +11,9 @@ export const SCENARIOS = {
   sparse: 'Gappy Jubilee service (few trains in your window)',
   severe: 'Jubilee line severe delays',
   dlr: 'Jubilee severe delays and DLR suspended',
+  busy: 'London Bridge and Canary Wharf much busier than usual',
+  closed: 'London Bridge Underground closed (overcrowding)',
+  southern: 'Southern: severe delays across the network',
 } as const;
 
 export type Scenario = keyof typeof SCENARIOS;
@@ -175,6 +178,14 @@ const STOP_LINES: Record<string, { line: string; platform: string; dest: string 
   '940GZZDLCAN': [{ line: 'dlr', platform: 'Platform 3', dest: 'Bank' }],
 };
 
+/** Gaps between trains, in minutes. Sparse = bunched trains with big gaps. */
+export function mockGaps(line: string, scenario: Scenario): number[] {
+  if (line === 'dlr') return [4];
+  if (scenario === 'sparse') return [1.5, 7.5, 1, 8];
+  if (scenario === 'severe' || scenario === 'dlr') return [6, 9, 5];
+  return [2.5, 2, 3, 2.5];
+}
+
 export class MockTflSource implements TflSource {
   name = 'Mock TfL data';
   private now: number;
@@ -189,9 +200,7 @@ export class MockTflSource implements TflSource {
     const jubileeBad = this.scenario === 'severe' || this.scenario === 'dlr';
     for (const { line, platform, dest } of STOP_LINES[stopId] ?? []) {
       if (line === 'dlr' && this.scenario === 'dlr') continue;
-      // Gaps between trains, in minutes. Sparse = bunched trains with big gaps.
-      const gaps =
-        line === 'dlr' ? [4] : this.scenario === 'sparse' ? [1.5, 7.5, 1, 8] : jubileeBad ? [6, 9, 5] : [2.5, 2, 3, 2.5];
+      const gaps = mockGaps(line, this.scenario);
       let t = this.now + 0.7;
       for (let i = 0; t < this.now + 28; i++) {
         out.push({ lineId: line, platformName: platform, destination: `${dest} Station`, expected: t });
@@ -206,9 +215,26 @@ export class MockTflSource implements TflSource {
       const name = id === 'dlr' ? 'DLR' : id[0].toUpperCase() + id.slice(1);
       if (id === 'jubilee' && (this.scenario === 'severe' || this.scenario === 'dlr'))
         return { id, name, severity: 6, description: 'Severe Delays', reason: 'Jubilee line: severe delays due to an earlier faulty train.' };
+      if (id === 'southern' && this.scenario === 'southern')
+        return { id, name: 'Southern', severity: 6, description: 'Severe Delays', reason: 'Southern: severe delays between East Croydon and London Bridge due to a signalling fault.' };
+      if (id === 'south-western-railway') return { id, name: 'South Western Railway', severity: 10, description: 'Good Service' };
       if (id === 'dlr' && this.scenario === 'dlr')
         return { id, name, severity: 2, description: 'Suspended', reason: 'DLR: no service between Bank and Canary Wharf.' };
       return { id, name, severity: 10, description: 'Good Service' };
     });
+  }
+
+  async crowding(stopId: string): Promise<StationBusyness> {
+    const typical = 0.3;
+    const busy = this.scenario === 'busy' && (stopId === '940GZZLULNB' || stopId === '940GZZLUCYF');
+    return { live: busy ? typical * 1.7 : typical * 1.05, typical };
+  }
+
+  async disruptions(stopIds: string[]): Promise<StationDisruption[]> {
+    if (this.scenario !== 'closed' || !stopIds.includes('940GZZLULNB')) return [];
+    return [{
+      stop: '940GZZLULNB', name: 'London Bridge Underground Station', type: 'Closure',
+      description: 'London Bridge station is closed due to overcrowding. Use Borough or Monument.',
+    }];
   }
 }
