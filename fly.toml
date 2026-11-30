@@ -1,29 +1,31 @@
-# Fly.io config. First time: `fly launch --no-deploy --copy-config` (pick a unique app name),
-# (this repo is set up for the app "commute"), then `fly secrets set DARWIN_TOKEN=...` (or RDM_API_KEY=...), then `fly deploy`.
-app = "commute"
-primary_region = "lhr"
+# fly.toml app configuration file generated for commute on 2026-11-30T08:10:26Z
+#
+# See https://docs.fly.io/reference/configuration for information about how to use this file.
+#
+
+app = 'commute'
+primary_region = 'lhr'
+
+[build]
+[env]
+  DATA_DIR = '/data'
+
+[[mounts]]
+  source = 'commute_data'
+  destination = '/data'
 
 [http_service]
   internal_port = 3000
   force_https = true
-  # Always on: the train logger watches the Jubilee line around the clock (~$2/month).
-  auto_stop_machines = "off"
+  auto_stop_machines = 'off'
   auto_start_machines = true
   min_machines_running = 1
 
   [[http_service.checks]]
-    path = "/api/health"
-    interval = "60s"
-    timeout = "5s"
-
-[env]
-  DATA_DIR = "/data"
-
-# Train history (passes-YYYY-MM-DD.jsonl). Create once: fly volumes create commute_data -r lhr -s 1
-[mounts]
-  source = "commute_data"
-  destination = "/data"
+    interval = '1m0s'
+    timeout = '5s'
+    path = '/api/health'
 
 [[vm]]
-  size = "shared-cpu-1x"
-  memory = "256mb"
+  size = 'shared-cpu-1x'
+  memory = '256mb'
