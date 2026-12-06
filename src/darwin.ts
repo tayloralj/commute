@@ -81,7 +81,7 @@ export function normaliseArrivalBoard(raw: any, fromCrs: string): Board {
       destination: asArray(s.destination?.location ?? s.destination).map((d: any) => text(d.locationName)).join(' & '),
       cancelled,
       reason: text(s.cancelReason) || text(s.delayReason) || undefined,
-      callingPoints: [{ crs: text(raw.crs), name: text(raw.locationName), st: text(s.sta), et: text(s.eta), cancelled }],
+      callingPoints: [{ crs: text(raw.crs), name: text(raw.locationName), st: text(s.sta), et: text(s.eta) || text(s.ata), cancelled }],
     });
   }
   return { crs: fromCrs, stationName: text(raw.locationName), services, messages: normaliseBoard(raw).messages };
@@ -120,13 +120,16 @@ export function parseSoapArrivalBoard(xml: string, fromCrs: string): Board {
   return normaliseArrivalBoard(soapResult(xml, 'GetArrBoardWithDetailsResponse'), fromCrs);
 }
 
+const clampOffset = (mins = 0) => Math.max(-119, Math.min(119, Math.round(mins)));
+
 function soapEnvelope(
   token: string, crs: string, filterCrs: string, numRows: number,
   op: 'GetDepBoardWithDetails' | 'GetArrBoardWithDetails' = 'GetDepBoardWithDetails',
+  timeOffset?: number,
 ): string {
   const filterType = op === 'GetDepBoardWithDetails' ? 'to' : 'from';
   // Arrivals: look back as well, to find a train that's already on its way.
-  const timeOffset = op === 'GetDepBoardWithDetails' ? 0 : -60;
+  const offset = clampOffset(timeOffset ?? (op === 'GetDepBoardWithDetails' ? 0 : -60));
   return `<?xml version="1.0" encoding="utf-8"?>
 <soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"
   xmlns:typ="http://thalesgroup.com/RTTI/2013-11-28/Token/types"
@@ -138,7 +141,7 @@ function soapEnvelope(
       <ldb:crs>${crs}</ldb:crs>
       <ldb:filterCrs>${filterCrs}</ldb:filterCrs>
       <ldb:filterType>${filterType}</ldb:filterType>
-      <ldb:timeOffset>${timeOffset}</ldb:timeOffset>
+      <ldb:timeOffset>${offset}</ldb:timeOffset>
       <ldb:timeWindow>120</ldb:timeWindow>
     </ldb:${op}Request>
   </soap:Body>
@@ -165,12 +168,12 @@ export class OpenLdbwsSource implements RailSource {
     return xml;
   }
 
-  async board(fromCrs: string, toCrs: string): Promise<Board> {
-    return parseSoapBoard(await this.call(SOAP_ACTION, soapEnvelope(this.token, fromCrs, toCrs, 15)));
+  async board(fromCrs: string, toCrs: string, timeOffset = 0): Promise<Board> {
+    return parseSoapBoard(await this.call(SOAP_ACTION, soapEnvelope(this.token, fromCrs, toCrs, 10, 'GetDepBoardWithDetails', timeOffset)));
   }
 
   async arrivals(toCrs: string, fromCrs: string): Promise<Board> {
-    const xml = await this.call(SOAP_ACTION_ARR, soapEnvelope(this.token, toCrs, fromCrs, 15, 'GetArrBoardWithDetails'));
+    const xml = await this.call(SOAP_ACTION_ARR, soapEnvelope(this.token, toCrs, fromCrs, 10, 'GetArrBoardWithDetails', -60));
     return parseSoapArrivalBoard(xml, fromCrs);
   }
 }
@@ -179,8 +182,7 @@ export class RailDataMarketplaceSource implements RailSource {
   name = 'Rail Data Marketplace (JSON)';
   private key: string;
   private baseUrl: string;
-  private arrUrl?: string;
-  private arrKey: string;
+  arrivals?: (toCrs: string, fromCrs: string) => Promise<Board>;
   /**
    * RDM sells departures and arrivals as separate products, each with its own
    * URL and key. Arrivals are optional (only used once you're on the train).
@@ -188,20 +190,21 @@ export class RailDataMarketplaceSource implements RailSource {
   constructor(key: string, baseUrl = DEFAULT_RDM_URL, arrUrl?: string, arrKey?: string) {
     this.key = key;
     this.baseUrl = baseUrl.replace(/\/$/, '');
-    this.arrUrl = arrUrl?.replace(/\/$/, '');
-    this.arrKey = arrKey ?? key;
+    const cleanArrUrl = arrUrl?.replace(/\/$/, '');
+    if (cleanArrUrl) {
+      const keyToUse = arrKey ?? key;
+      this.arrivals = async (toCrs: string, fromCrs: string): Promise<Board> => {
+        const url = `${cleanArrUrl}/${toCrs}?numRows=10&filterCrs=${fromCrs}&filterType=from&timeOffset=-60&timeWindow=120`;
+        const res = await fetch(url, { headers: { 'x-apikey': keyToUse }, signal: AbortSignal.timeout(10_000) });
+        if (!res.ok) throw new Error(`Rail Data Marketplace arrivals: HTTP ${res.status}`);
+        return normaliseArrivalBoard(await res.json(), fromCrs);
+      };
+    }
   }
 
-  async arrivals(toCrs: string, fromCrs: string): Promise<Board> {
-    if (!this.arrUrl) throw new Error('set RDM_ARRBOARD_URL to keep tracking your train after it leaves');
-    const url = `${this.arrUrl}/${toCrs}?numRows=15&filterCrs=${fromCrs}&filterType=from&timeOffset=-60&timeWindow=120`;
-    const res = await fetch(url, { headers: { 'x-apikey': this.arrKey }, signal: AbortSignal.timeout(10_000) });
-    if (!res.ok) throw new Error(`Rail Data Marketplace arrivals: HTTP ${res.status}`);
-    return normaliseArrivalBoard(await res.json(), fromCrs);
-  }
-
-  async board(fromCrs: string, toCrs: string): Promise<Board> {
-    const url = `${this.baseUrl}/${fromCrs}?numRows=15&filterCrs=${toCrs}&filterType=to&timeOffset=0&timeWindow=120`;
+  async board(fromCrs: string, toCrs: string, timeOffset = 0): Promise<Board> {
+    const offset = clampOffset(timeOffset);
+    const url = `${this.baseUrl}/${fromCrs}?numRows=10&filterCrs=${toCrs}&filterType=to&timeOffset=${offset}&timeWindow=120`;
     const res = await fetch(url, { headers: { 'x-apikey': this.key }, signal: AbortSignal.timeout(10_000) });
     if (!res.ok) throw new Error(`Rail Data Marketplace: HTTP ${res.status}`);
     return normaliseBoard(await res.json());

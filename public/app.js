@@ -5,8 +5,38 @@ const $ = (id) => document.getElementById(id);
 const API = (window.COMMUTE_API_BASE || '').replace(/\/$/, '');
 const native = window.Capacitor?.isNativePlatform?.() ? window.Capacitor.Plugins?.Commute ?? null : null;
 const REFRESH_MS = 30_000;
+const FETCH_TIMEOUT_MS = 12_000;
+const FIX_MAX_AGE_MS = 3 * 60 * 1000;
+const PICK_MAX_AGE_MS = 2 * 60 * 60 * 1000;
+const LAST_PLACE_MAX_AGE_MS = 90 * 60 * 1000;
 
 const LEVEL_WORD = { ok: 'Good', warn: 'Watch', bad: 'Problem', unknown: 'No data yet' };
+
+async function fetchJson(url, { timeoutMs = FETCH_TIMEOUT_MS, signal } = {}) {
+  const ctrl = new AbortController();
+  let timedOut = false;
+  const onAbort = () => ctrl.abort();
+  if (signal) {
+    if (signal.aborted) ctrl.abort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ctrl.abort();
+  }, timeoutMs);
+  try {
+    const res = await fetch(url, { cache: 'no-store', signal: ctrl.signal });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  } catch (err) {
+    if (timedOut) throw new Error('timed out waiting for server');
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onAbort);
+  }
+}
 
 const store = {
   get(key, fallback) {
@@ -28,14 +58,30 @@ const store = {
 
 const state = {
   period: null, // null = automatic (morning before noon)
+  periodPickedAt: 0,
   train: null, // null = automatic
+  trainPickedAt: 0,
   demo: store.get('demo', { on: false, at: '07:50', scenario: 'normal' }),
   last: null,
   timer: null,
+  loadCtrl: null,
+  loadSeq: 0,
   loc: { on: store.get('locOn', false), fix: null, watch: null, sentAt: 0, sentFix: null, error: '' },
   demoPlace: store.get('demoPlace', ''),
   meta: null,
 };
+
+function clearStalePicks() {
+  const now = Date.now();
+  if (state.period && now - state.periodPickedAt > PICK_MAX_AGE_MS) {
+    state.period = null;
+    state.periodPickedAt = 0;
+  }
+  if (state.train && now - state.trainPickedAt > PICK_MAX_AGE_MS) {
+    state.train = null;
+    state.trainPickedAt = 0;
+  }
+}
 
 // ---------- location ----------
 
@@ -49,12 +95,27 @@ const metres = (a, b) => {
 const lastPlace = {
   get() {
     const v = store.get('lastPlace', null);
-    return v && Date.now() - v.ts < 3 * 60 * 60 * 1000 ? v : null;
+    return v && Date.now() - v.ts < LAST_PLACE_MAX_AGE_MS ? v : null;
   },
   set(id) {
     store.set('lastPlace', { id, ts: Date.now() });
   },
+  clear() {
+    try {
+      localStorage.removeItem('commute.lastPlace');
+    } catch {
+      /* ignore */
+    }
+  },
 };
+
+function onFix(p, { forceLoad = false } = {}) {
+  state.loc.fix = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, ts: Date.now() };
+  state.loc.error = '';
+  // Re-check when you've moved 150 m, it's been 30 s, or this was a fresh resume fix.
+  const moved = state.loc.sentFix ? metres(state.loc.sentFix, state.loc.fix) : Infinity;
+  if (forceLoad || moved > 150 || Date.now() - state.loc.sentAt > REFRESH_MS) load({ quiet: true });
+}
 
 function startLocation() {
   if (!('geolocation' in navigator)) {
@@ -68,13 +129,7 @@ function startLocation() {
   state.loc.error = '';
   stopLocation();
   state.loc.watch = navigator.geolocation.watchPosition(
-    (p) => {
-      state.loc.fix = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy };
-      state.loc.error = '';
-      // Re-check when you've moved 150 m, or it's been 30 s.
-      const moved = state.loc.sentFix ? metres(state.loc.sentFix, state.loc.fix) : Infinity;
-      if (moved > 150 || Date.now() - state.loc.sentAt > REFRESH_MS) load({ quiet: true });
-    },
+    (p) => onFix(p),
     (err) => {
       state.loc.error = err.code === 1 ? 'Location permission was refused. Allow it in your browser settings.' : `Couldn't get your location (${err.message}).`;
       renderWhere();
@@ -83,23 +138,37 @@ function startLocation() {
   );
 }
 
+/** Mobile browsers often pause watchPosition in the background; nudge GPS when returning or refreshing. */
+function refreshLocation() {
+  if (!state.loc.on || state.demo.on || !('geolocation' in navigator) || !window.isSecureContext) return;
+  const age = state.loc.fix ? Date.now() - state.loc.fix.ts : Infinity;
+  if (age > 60_000 || state.loc.watch == null) startLocation();
+  navigator.geolocation.getCurrentPosition(
+    (p) => onFix(p, { forceLoad: age > 60_000 }),
+    () => {
+      /* watchPosition handles persistent errors */
+    },
+    { enableHighAccuracy: true, maximumAge: 15_000, timeout: 10_000 },
+  );
+}
+
 function stopLocation() {
   if (state.loc.watch != null) navigator.geolocation.clearWatch(state.loc.watch);
   state.loc.watch = null;
 }
 
-/** Location to send: a demo place in demo mode, otherwise the real fix. */
+/** Location to send: a demo place in demo mode, otherwise a fresh real fix. */
 function currentPosition() {
   if (state.demo.on && state.demoPlace) {
     const period = Number(state.demo.at.slice(0, 2)) < 12 ? 'morning' : 'evening';
     const p = (state.meta?.demoPlaces?.[period] ?? []).find((x) => x.id === state.demoPlace);
     if (p) return { lat: p.lat, lon: p.lon, acc: 10, last: p.last, lastAge: p.last ? 10 : undefined };
   }
-  if (!state.demo.on && state.loc.on && state.loc.fix) {
+  if (!state.demo.on && state.loc.on && state.loc.fix && Date.now() - state.loc.fix.ts <= FIX_MAX_AGE_MS) {
     // The background geofences may have seen you at a station more recently than this page.
     let lp = lastPlace.get();
     const ns = state.nativeStatus;
-    if (ns?.lastPlace && ns.lastPlaceAt > (lp?.ts ?? 0) && Date.now() - ns.lastPlaceAt < 3 * 60 * 60 * 1000) lp = { id: ns.lastPlace, ts: ns.lastPlaceAt };
+    if (ns?.lastPlace && ns.lastPlaceAt > (lp?.ts ?? 0) && Date.now() - ns.lastPlaceAt < LAST_PLACE_MAX_AGE_MS) lp = { id: ns.lastPlace, ts: ns.lastPlaceAt };
     return { ...state.loc.fix, last: lp?.id, lastAge: lp ? Math.round((Date.now() - lp.ts) / 60000) : undefined };
   }
   return null;
@@ -123,6 +192,7 @@ const esc = (s) =>
 // ---------- data ----------
 
 async function load({ quiet = false } = {}) {
+  clearStalePicks();
   const params = new URLSearchParams();
   if (state.period) params.set('period', state.period);
   if (state.train) params.set('train', state.train);
@@ -141,14 +211,24 @@ async function load({ quiet = false } = {}) {
     state.loc.sentAt = Date.now();
     state.loc.sentFix = { lat: pos.lat, lon: pos.lon };
   }
+
+  state.loadCtrl?.abort();
+  const ctrl = new AbortController();
+  state.loadCtrl = ctrl;
+  const seq = ++state.loadSeq;
+
   const btn = $('refresh');
   btn.classList.add('spinning');
   if (!quiet) $('status-line').textContent = 'Checking live data…';
   try {
-    const res = await fetch(`${API}/api/commute?${params}`, { cache: 'no-store' });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    const data = await fetchJson(`${API}/api/commute?${params}`, { signal: ctrl.signal });
+    if (seq !== state.loadSeq) return;
     state.last = data;
+    // If a manually tapped train was dropped by the server (e.g. already left), clear the lock.
+    if (state.train && data.anchorTime && data.anchorTime !== state.train) {
+      state.train = null;
+      state.trainPickedAt = 0;
+    }
     // Remember stations you've been at (real location only).
     const p = data.position;
     if (p?.place && !state.demo.on && ['origin', 'at', 'arrived'].includes(p.kind)) {
@@ -157,9 +237,10 @@ async function load({ quiet = false } = {}) {
     }
     render(data);
   } catch (err) {
+    if (seq !== state.loadSeq || err?.name === 'AbortError') return;
     $('status-line').textContent = `Couldn't reach the server (${err.message}). Showing the last result.`;
   } finally {
-    btn.classList.remove('spinning');
+    if (seq === state.loadSeq) btn.classList.remove('spinning');
   }
 }
 
@@ -238,7 +319,7 @@ function renderWhere(d = state.last) {
   } else if (demo) {
     desc.textContent = 'Pick a pretend location to see advice from there.';
   } else if (state.loc.on) {
-    desc.textContent = 'Finding you…';
+    desc.textContent = state.loc.fix ? 'Refreshing your location…' : 'Finding you…';
   } else {
     desc.textContent = 'Turn on location to get advice for where you are right now.';
   }
@@ -430,15 +511,32 @@ function renderLines(d) {
 
 // ---------- controls ----------
 
+function populateMeta(meta) {
+  state.meta = meta;
+  const sel = $('demo-scenario');
+  sel.innerHTML = Object.entries(meta.scenarios ?? { normal: 'Normal day' })
+    .map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`)
+    .join('');
+  sel.value = state.demo.scenario;
+  if (!sel.value) sel.value = 'normal';
+  fillDemoPlaces();
+}
+
 function wire(meta) {
   for (const btn of document.querySelectorAll('[data-period]')) {
     btn.addEventListener('click', () => {
       state.period = btn.dataset.period;
+      state.periodPickedAt = Date.now();
       state.train = null;
+      state.trainPickedAt = 0;
+      lastPlace.clear();
       load();
     });
   }
-  $('refresh').addEventListener('click', () => load());
+  $('refresh').addEventListener('click', () => {
+    refreshLocation();
+    load();
+  });
   $('loc-btn').addEventListener('click', () => {
     state.loc.on = !state.loc.on;
     store.set('locOn', state.loc.on);
@@ -446,6 +544,7 @@ function wire(meta) {
     else {
       stopLocation();
       state.loc.fix = null;
+      lastPlace.clear();
       load();
     }
     renderWhere();
@@ -458,29 +557,43 @@ function wire(meta) {
   $('anchors').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-train]');
     if (!btn) return;
-    state.train = state.train === btn.dataset.train ? null : btn.dataset.train;
+    if (state.train === btn.dataset.train) {
+      state.train = null;
+      state.trainPickedAt = 0;
+    } else {
+      state.train = btn.dataset.train;
+      state.trainPickedAt = Date.now();
+    }
     load();
   });
 
   const sel = $('demo-scenario');
-  sel.innerHTML = Object.entries(meta.scenarios)
-    .map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`)
-    .join('');
+  populateMeta(meta);
   $('demo-on').checked = state.demo.on;
   $('demo-at').value = state.demo.at;
-  sel.value = state.demo.scenario;
   const onDemoChange = () => {
     state.demo = { on: $('demo-on').checked, at: $('demo-at').value || '07:50', scenario: sel.value };
     store.set('demo', state.demo);
     fillDemoPlaces();
     state.period = null;
+    state.periodPickedAt = 0;
     state.train = null;
+    state.trainPickedAt = 0;
     load();
   };
   for (const el of [$('demo-on'), $('demo-at'), sel]) el.addEventListener('change', onDemoChange);
 
+  const onResume = () => {
+    if (state.demo.on) return;
+    clearStalePicks();
+    refreshLocation();
+    load({ quiet: true });
+  };
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && !state.demo.on) load({ quiet: true });
+    if (document.visibilityState === 'visible') onResume();
+  });
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) onResume();
   });
 }
 
@@ -538,24 +651,30 @@ async function setupAlerts(meta) {
 }
 
 async function start() {
-  let meta = { scenarios: { normal: 'Normal day' } };
-  try {
-    meta = await (await fetch(`${API}/api/meta`)).json();
-  } catch {
-    /* offline: demo list stays minimal */
-  }
-  state.meta = meta;
+  const defaultMeta = { scenarios: { normal: 'Normal day' } };
   {
     const qs = new URLSearchParams(location.search);
     if (qs.has('place')) state.demoPlace = qs.get('place');
   }
-  wire(meta);
-  fillDemoPlaces();
+  // Wire controls and start timers immediately so a slow/flaky network never leaves the UI dead.
+  wire(defaultMeta);
   if (state.loc.on && !state.demo.on) startLocation();
-  await load();
   schedule();
-  if (native) await setupAlerts(meta);
-  else if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  if (!native && 'serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+
+  const metaPromise = fetchJson(`${API}/api/meta`, { timeoutMs: 8_000 })
+    .then((meta) => {
+      populateMeta(meta);
+      return meta;
+    })
+    .catch(() => defaultMeta);
+
+  if (state.demo.on && state.demoPlace) {
+    // Demo place coordinates live in /api/meta; wait for it first in demo mode only.
+    await metaPromise;
+  }
+  await load();
+  if (native) await setupAlerts(await metaPromise);
 }
 
 start();

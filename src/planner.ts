@@ -32,6 +32,7 @@ export interface PlanInput {
 interface Data {
   boards: Map<string, Board>;
   arrBoards: Map<string, Board>; // only fetched once the planned train has left
+  fetchedOffsets: Set<string>; // avoids re-fetching the same offset board in one plan
   arrivals: Map<string, TubeArrival[]>;
   lines: Map<string, LineStatus>;
   busy: Map<string, StationBusyness>;
@@ -47,7 +48,7 @@ const boardKey = (from: string, to: string) => `${from}>${to}`;
 function expectedDep(s: RailService): number | null {
   const t = parseHHMM(s.etd);
   if (t != null) return t;
-  if (s.etd === 'On time') return parseHHMM(s.std);
+  if (s.etd === 'On time' || s.etd === 'No report' || s.etd === '') return parseHHMM(s.std);
   return null;
 }
 
@@ -67,7 +68,7 @@ function estimate(s: RailService, toCrs: string): RailEstimate {
   if (cp) {
     const st = parseHHMM(cp.st);
     const et = parseHHMM(cp.et);
-    arr = et ?? (cp.et === 'On time' || cp.et === '' ? st : null);
+    arr = et ?? (cp.et === 'On time' || cp.et === '' || cp.et === 'No report' ? st : null);
     if (st != null && arr != null) arrDelay = arr - st;
   }
   const depDelay = dep == null ? null : dep - std;
@@ -162,9 +163,9 @@ interface SimOptions {
   pinned?: { legIndex: number; std: number }; // you're on this train for that leg
 }
 
-function simulate(
+async function simulate(
   route: RouteConfig, start: number, anchorTime: number | null, data: Data, input: PlanInput, opts: SimOptions = {},
-): RouteResult {
+): Promise<RouteResult> {
   const t = input.config.thresholds;
   const stations = input.config.stations;
   let clock: number | null = start;
@@ -173,7 +174,7 @@ function simulate(
   for (let i = opts.fromIndex ?? 0; i < route.legs.length; i++) {
     const leg = route.legs[i];
     const pinnedStd = opts.pinned?.legIndex === i ? opts.pinned.std : null;
-    const res = simulateLeg(leg, clock, anchorTime, data, input, stations, t, pinnedStd);
+    const res = await simulateLeg(leg, clock, anchorTime, data, input, stations, t, pinnedStd);
     const onThisTrain = pinnedStd != null || (opts.enRoute && leg.type === 'rail' && leg.anchor);
     if (onThisTrain && res.result.level === 'bad' && res.clock != null) {
       // You're already on this train: a delay matters for what you do next, but isn't a reason to switch.
@@ -190,10 +191,10 @@ function simulate(
   return { id: route.id, name: route.name, decideAt: route.decideAt, level, reasons, arriveAt: clock, legs };
 }
 
-function simulateLeg(
+async function simulateLeg(
   leg: Leg, clock: number | null, anchorTime: number | null, data: Data, input: PlanInput,
   stations: Record<string, string>, t: Thresholds, pinnedStd: number | null = null,
-): { result: LegResult; clock: number | null } {
+): Promise<{ result: LegResult; clock: number | null }> {
   switch (leg.type) {
     case 'walk':
       return {
@@ -205,20 +206,24 @@ function simulateLeg(
     case 'tube':
       return simulateTubeLeg(leg, clock, data, input, t);
     case 'rail': {
-      const r = simulateRailLeg(leg, clock, anchorTime, data, input, stations, t, pinnedStd);
-      applyOperatorStatus(leg, r.result, data);
+      const r = await simulateRailLeg(leg, clock, anchorTime, data, input, stations, t, pinnedStd);
+      const railIsLive = input.rail.name !== 'Mock rail data';
+      applyOperatorStatus(leg, r.result, data, railIsLive);
       return r;
     }
   }
 }
 
 /** Network-wide status for the train company (from TfL), e.g. "Southern: Severe Delays". */
-function applyOperatorStatus(leg: RailLeg, result: LegResult, data: Data) {
+function applyOperatorStatus(leg: RailLeg, result: LegResult, data: Data, railIsLive: boolean) {
   for (const id of leg.lines ?? []) {
     const ls = data.lines.get(id);
     if (!ls) continue;
-    const l = severityLevel(ls.severity);
+    let l = severityLevel(ls.severity);
     if (l === 'ok') continue;
+    // TfL operator status is network-wide; if live Darwin data confirms this
+    // specific train is running on time, surface it as a watch rather than a blocker.
+    if (l === 'bad' && railIsLive && result.rail && result.level === 'ok') l = 'warn';
     result.level = result.level === 'unknown' ? l : worst([result.level, l]);
     result.notes.push(`${ls.name}: ${ls.description}${ls.reason ? `. ${ls.reason.trim()}` : ''}`);
   }
@@ -321,7 +326,40 @@ function simulateTubeLeg(leg: TubeLeg, clock: number | null, data: Data, input: 
   };
 }
 
-function simulateRailLeg(
+/**
+ * Darwin's GetDepBoardWithDetails returns at most 10 rows per request, which
+ * only covers ~20-35 min on busy corridors like CLJ->WAT or LBG->ZFD. When our
+ * arrival clock is past what the initial board covered, fetch an offset board
+ * around `targetTime` and merge its services in.
+ */
+async function ensureBoardCovers(data: Data, input: PlanInput, leg: RailLeg, targetTime: number) {
+  const key = boardKey(leg.from, leg.to);
+  const board = data.boards.get(key);
+  if (!board) return;
+  const ahead = targetTime - input.now;
+  if (ahead <= 5 || ahead > 119) return;
+  // Round down to 5-min increments so CachedRail can reuse offset queries across checks.
+  const offset = Math.min(115, Math.max(5, Math.floor((ahead - 5) / 5) * 5));
+  const tag = `${key}@${offset}`;
+  if (data.fetchedOffsets.has(tag)) return;
+  data.fetchedOffsets.add(tag);
+  try {
+    const extra = await input.rail.board(leg.from, leg.to, offset);
+    const seen = new Set(board.services.map((s) => s.id || s.std));
+    for (const s of extra.services) {
+      const id = s.id || s.std;
+      if (!seen.has(id)) {
+        seen.add(id);
+        board.services.push(s);
+      }
+    }
+    board.services.sort((a, b) => (parseHHMM(a.std) ?? 0) - (parseHHMM(b.std) ?? 0));
+  } catch (err) {
+    data.errors.push(`Rail ${key} (+${offset}m): ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+async function simulateRailLeg(
   leg: RailLeg, clock: number | null, anchorTime: number | null, data: Data, input: PlanInput,
   stations: Record<string, string>, t: Thresholds, pinnedStd: number | null = null,
 ) {
@@ -349,17 +387,46 @@ function simulateRailLeg(
   let svc: RailService | undefined;
 
   if (leg.anchor && anchorTime != null) {
-    const anchor = findService(data, leg, anchorTime);
-    if (!anchor) return unknown(`${fmtHHMM(anchorTime)} isn't on the departure board yet (boards show ~2 hours ahead)`);
-    if (catchable(anchor) || anchor.cancelled) {
+    let anchor = findService(data, leg, anchorTime, 5);
+    if (!anchor && anchorTime - input.now > 5 && anchorTime - input.now <= 115) {
+      await ensureBoardCovers(data, input, leg, anchorTime);
+      anchor = findService(data, leg, anchorTime, 5);
+    }
+    if (!anchor) {
+      if (anchorTime - input.now > 115) {
+        return unknown(`${fmtHHMM(anchorTime)} isn't on the departure board yet (boards show ~2 hours ahead)`);
+      }
+      await ensureBoardCovers(data, input, leg, clock);
+      svc = board.services.find((s) => !s.cancelled && catchable(s));
+      if (!svc) {
+        if (anchorTime < input.now - 2) return unknown(`The ${fmtHHMM(anchorTime)} has already left`);
+        return unknown(`${fmtHHMM(anchorTime)} isn't on the departure board`);
+      }
+      notes.push(
+        anchorTime < input.now - 2
+          ? `The ${fmtHHMM(anchorTime)} has already left; next is the ${svc.std}`
+          : `No ${fmtHHMM(anchorTime)} train on the board; using the ${svc.std}`,
+      );
+    } else if (catchable(anchor) || anchor.cancelled) {
       svc = anchor;
     } else {
       svc = board.services.find((s) => !s.cancelled && catchable(s));
+      if (!svc) {
+        await ensureBoardCovers(data, input, leg, clock);
+        svc = board.services.find((s) => !s.cancelled && catchable(s));
+      }
       level = 'warn';
-      notes.push(`You'd miss the ${fmtHHMM(anchorTime)}${svc ? `; next is the ${svc.std}` : ''}`);
+      notes.push(`You'd miss the ${anchor.std}${svc ? `; next is the ${svc.std}` : ''}`);
     }
   } else {
     svc = board.services.find((s) => !s.cancelled && catchable(s));
+    if (!svc && clock - input.now > 5) {
+      if (clock - input.now > 115) {
+        return unknown(`Too far ahead for live departures from ${stations[leg.from] ?? leg.from} (boards show ~2 hours)`);
+      }
+      await ensureBoardCovers(data, input, leg, clock);
+      svc = board.services.find((s) => !s.cancelled && catchable(s));
+    }
   }
   if (!svc) {
     return {
@@ -371,13 +438,24 @@ function simulateRailLeg(
   return railResult(leg, label, svc, level, notes, t);
 }
 
-/** A service by scheduled departure, from the departure board or (once it has left) the arrival board. */
-function findService(data: Data, leg: RailLeg, std: number): RailService | undefined {
+/**
+ * A service by scheduled departure, from the departure board or (once it has
+ * left) the arrival board. With `fuzzyMins > 0`, also matches timetable shifts
+ * within ±fuzzyMins if an exact match isn't present.
+ */
+function findService(data: Data, leg: RailLeg, std: number, fuzzyMins = 0): RailService | undefined {
   const key = boardKey(leg.from, leg.to);
-  return (
-    data.boards.get(key)?.services.find((s) => parseHHMM(s.std) === std) ??
-    data.arrBoards.get(key)?.services.find((s) => parseHHMM(s.std) === std)
-  );
+  const all = [...(data.boards.get(key)?.services ?? []), ...(data.arrBoards.get(key)?.services ?? [])];
+  const exact = all.find((s) => parseHHMM(s.std) === std);
+  if (exact || fuzzyMins <= 0) return exact;
+  let best: { s: RailService; diff: number } | null = null;
+  for (const s of all) {
+    const m = parseHHMM(s.std);
+    if (m == null) continue;
+    const diff = Math.abs(m - std);
+    if (diff <= fuzzyMins && (!best || diff < best.diff)) best = { s, diff };
+  }
+  return best?.s;
 }
 
 function railResult(leg: RailLeg, label: string, svc: RailService, level: Level, notes: string[], t: Thresholds) {
@@ -434,7 +512,7 @@ async function fetchAll(pc: PeriodConfig, input: PlanInput, arrKeys: Set<string>
     }
 
   const data: Data = {
-    boards: new Map(), arrBoards: new Map(), arrivals: new Map(), lines: new Map(), busy: new Map(), disruptions: [], errors: [],
+    boards: new Map(), arrBoards: new Map(), fetchedOffsets: new Set(), arrivals: new Map(), lines: new Map(), busy: new Map(), disruptions: [], errors: [],
   };
   const tasks: Promise<void>[] = [];
   const record = (what: string) => (err: unknown) => {
@@ -463,22 +541,57 @@ async function fetchAll(pc: PeriodConfig, input: PlanInput, arrKeys: Set<string>
   return data;
 }
 
-function anchorSummaries(pc: PeriodConfig, data: Data, selected: number | null, t: Thresholds): AnchorTrain[] {
+function anchorSummaries(pc: PeriodConfig, data: Data, selected: number | null, t: Thresholds, now: number): AnchorTrain[] {
   const leg = pc.routes[0].legs.find((l): l is RailLeg => l.type === 'rail' && !!l.anchor);
   if (!leg) return [];
   const board = data.boards.get(boardKey(leg.from, leg.to));
   const arrBoard = data.arrBoards.get(boardKey(leg.from, leg.to));
-  return pc.anchorTimes.map((time) => {
-    const T = parseHHMM(time);
-    const s = board?.services.find((x) => parseHHMM(x.std) === T) ?? arrBoard?.services.find((x) => parseHHMM(x.std) === T);
-    if (!s) return { std: time, etd: '', cancelled: false, delayMins: null, level: 'unknown' as Level, found: false, selected: T === selected };
-    const e = estimate(s, leg.to);
-    const rl = railLevel(s, e, t);
-    return {
-      std: s.std, etd: s.etd, platform: s.platform, cancelled: s.cancelled, delayMins: e.delayMins,
-      level: rl.level, reason: s.reason, found: true, selected: T === selected,
-    };
+  const byTime = new Map<number, { time: string; svc?: RailService }>();
+
+  // Include configured planned trains when any are still upcoming, on the board, or selected.
+  const configured = pc.anchorTimes.map(parseHHMM).filter((x): x is number => x != null);
+  const configuredRelevant = configured.some((T) => T >= now - 5 || T === selected || !!findService(data, leg, T, 5));
+  if (configuredRelevant) {
+    for (const time of pc.anchorTimes) {
+      const T = parseHHMM(time);
+      if (T == null) continue;
+      const s = findService(data, leg, T, 5);
+      const key = s ? (parseHHMM(s.std) ?? T) : T;
+      byTime.set(key, { time: s?.std ?? time, svc: s });
+    }
+  }
+
+  // Also include the selected live train (if outside anchorTimes) and up to 3 upcoming live departures
+  // when we're outside the configured anchor window.
+  const upcomingLive = (board?.services ?? []).filter((s) => {
+    const dep = expectedDep(s) ?? parseHHMM(s.std);
+    return dep != null && dep >= now - 1;
   });
+  if (selected != null && !byTime.has(selected)) {
+    const s = findService(data, leg, selected, 0);
+    if (s) byTime.set(selected, { time: s.std, svc: s });
+  }
+  if (!configuredRelevant || byTime.size < 2) {
+    for (const s of upcomingLive) {
+      const m = parseHHMM(s.std);
+      if (m == null || byTime.has(m)) continue;
+      byTime.set(m, { time: s.std, svc: s });
+      if (byTime.size >= 3) break;
+    }
+  }
+
+  return [...byTime.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([T, { time, svc }]) => {
+      const s = svc ?? board?.services.find((x) => parseHHMM(x.std) === T) ?? arrBoard?.services.find((x) => parseHHMM(x.std) === T);
+      if (!s) return { std: time, etd: '', cancelled: false, delayMins: null, level: 'unknown' as Level, found: false, selected: T === selected };
+      const e = estimate(s, leg.to);
+      const rl = railLevel(s, e, t);
+      return {
+        std: s.std, etd: s.etd, platform: s.platform, cancelled: s.cancelled, delayMins: e.delayMins,
+        level: rl.level, reason: s.reason, found: true, selected: T === selected,
+      };
+    });
 }
 
 function summarise(r: RouteResult, thresholds: Thresholds): string {
@@ -608,61 +721,144 @@ function baseResult(input: PlanInput, data: Data) {
   };
 }
 
+/** Approximate time needed to reach a route's anchor rail leg (0 if it's the first leg). */
+function preAnchorMins(route: RouteConfig): number {
+  const idx = route.legs.findIndex((l) => l.type === 'rail' && l.anchor);
+  if (idx <= 0) return 0;
+  let mins = 0;
+  for (let i = 0; i < idx; i++) {
+    const l = route.legs[i];
+    if (l.type === 'walk') mins += l.mins;
+    else if (l.type === 'tube') mins += (l.assumedWaitMins ?? 2) + l.rideMins;
+    else if (l.type === 'line') mins += (l.waitMins ?? 2) + l.rideMins;
+    else if (l.type === 'rail') mins += 12;
+  }
+  return mins + 4;
+}
+
+/** First live service on the anchor board catchable at or after `minDep` (prefers non-cancelled). */
+function nextLiveTrain(data: Data, leg: RailLeg, minDep: number): RailService | undefined {
+  const services = data.boards.get(boardKey(leg.from, leg.to))?.services ?? [];
+  const eligible = services.filter((s) => {
+    const dep = expectedDep(s) ?? parseHHMM(s.std);
+    return dep != null && dep >= minDep - 1;
+  });
+  return eligible.find((s) => !s.cancelled) ?? eligible[0];
+}
+
 /** You're at home/the office or at the first station: plan the whole journey. */
 async function planWholeJourney(input: PlanInput, position?: PositionResult): Promise<CommuteResult> {
   const { config, period, now } = input;
   const pc = config[period];
   const t = config.thresholds;
   const anchorLeg = pc.routes[0].legs.find((l): l is RailLeg => l.type === 'rail' && !!l.anchor);
+  const mainPreMins = preAnchorMins(pc.routes[0]);
 
   // With a location we know you haven't left yet, so plan from when you could get to the start.
   const travel = position?.travelMins ?? 0;
   const ready = now + travel;
-  const anchor = position
+  const configuredAnchor = position
     ? chooseUpcoming(pc, ready, input.train)
     : chooseAnchor(pc, now, input.train);
-  const enRoute = !position && anchor != null && now > anchor;
+  let anchor = configuredAnchor;
+  let enRoute = !position && anchor != null && now > anchor;
   const arrKeys = new Set<string>();
   if (anchorLeg && anchor != null && now > anchor - 2) arrKeys.add(boardKey(anchorLeg.from, anchorLeg.to));
   const data = await fetchAll(pc, input, arrKeys);
   const base = baseResult(input, data);
 
+  // Reconcile anchor against the live board: accept tapped non-anchor trains,
+  // fuzzy-match slight timetable shifts, and fall back to the next live train
+  // when outside the configured anchor slots or if a planned train isn't running.
+  if (anchorLeg) {
+    if (input.train != null) {
+      const picked = findService(data, anchorLeg, input.train, 0);
+      const pickedDep = picked ? (expectedDep(picked) ?? parseHHMM(picked.std) ?? input.train) : input.train;
+      const staleWithPos = !!position && pickedDep < ready + mainPreMins - 1;
+      const staleWithoutPos = !position && !picked && input.train < now - 5;
+      if (staleWithPos || staleWithoutPos) {
+        // Stale manual selection for a train that's already gone/uncatchable: drop back to automatic.
+        anchor = position ? chooseUpcoming(pc, ready) : chooseAnchor(pc, now);
+        enRoute = !position && anchor != null && now > anchor;
+      } else if (picked) {
+        anchor = parseHHMM(picked.std) ?? input.train;
+        enRoute = !position && now > anchor;
+      }
+    }
+
+    if (anchor != null) {
+      const matched = findService(data, anchorLeg, anchor, 5);
+      if (matched) {
+        anchor = parseHHMM(matched.std) ?? anchor;
+      } else if (enRoute) {
+        // Assumed en route on a train that's no longer on either board: plan for the next live train instead.
+        enRoute = false;
+        const next = nextLiveTrain(data, anchorLeg, ready + mainPreMins);
+        anchor = next ? (parseHHMM(next.std) ?? null) : null;
+      } else if (anchor - now <= 115) {
+        // Within Darwin's 2-hour window, so this planned train isn't running today.
+        const next = nextLiveTrain(data, anchorLeg, ready + mainPreMins);
+        if (next) anchor = parseHHMM(next.std) ?? anchor;
+      }
+    } else {
+      // Outside configured anchorTimes: fall back to the next live train on the board.
+      const next = nextLiveTrain(data, anchorLeg, ready + mainPreMins);
+      if (next) anchor = parseHHMM(next.std) ?? null;
+    }
+  }
+
   if (anchor == null) {
     return {
-      ...base, planStart: null, anchorTime: null, enRoute: false, anchors: anchorSummaries(pc, data, null, t), routes: [], position,
-      notice: `Your last planned train (${pc.anchorTimes.at(-1)}) has gone. Showing line status only.`,
-      recommendation: { routeId: null, level: 'unknown', headline: 'No more planned trains', detail: '' },
+      ...base, planStart: null, anchorTime: null, enRoute: false, anchors: anchorSummaries(pc, data, null, t, now), routes: [], position,
+      notice: `No upcoming trains found on the live board right now. Showing line status only.`,
+      recommendation: { routeId: null, level: 'unknown', headline: 'No upcoming trains', detail: '' },
     };
   }
 
-  // Before the train: plan from now (or the ideal leave time). After it has left:
-  // assume you're on it and replay the plan from the ideal leave time.
-  const planFrom = (T: number) => (ready <= T ? Math.max(ready, T - pc.leadMins) : T - pc.leadMins);
-  const start = planFrom(anchor);
+  // Before the train: plan from now (or the ideal leave time for each route).
+  // Longer evening backups (DLR, Elizabeth) start earlier than Jubilee so they
+  // can actually catch the same train when you're checking with time to spare.
+  const planFrom = (T: number, route?: RouteConfig) => {
+    const lead = route ? Math.max(pc.leadMins, preAnchorMins(route)) : pc.leadMins;
+    return ready <= T ? Math.max(ready, T - lead) : T - lead;
+  };
+  const start = planFrom(anchor, pc.routes[0]);
   // Once you're on the planned train, only routes that use that train are still options.
   const usesAnchor = (r: RouteConfig) =>
     r.legs.some((l) => l.type === 'rail' && l.anchor && l.from === anchorLeg?.from && l.to === anchorLeg?.to);
-  const routes = pc.routes
-    .filter((r, i) => i === 0 || !enRoute || usesAnchor(r))
-    .map((r) => simulate(r, start, anchor, data, input, { enRoute }));
+  const routes = await Promise.all(
+    pc.routes
+      .filter((r, i) => i === 0 || !enRoute || usesAnchor(r))
+      .map((r) => simulate(r, planFrom(anchor, r), anchor, data, input, { enRoute })),
+  );
 
-  // If the main route is bad, also consider the main route on a later planned train.
+  // If the main route is bad, also consider the main route on a later planned or live train.
   if (routes[0].level === 'bad') {
+    const laterTimes = new Set<number>();
     for (const time of pc.anchorTimes) {
       const T = parseHHMM(time);
-      if (T == null || T <= anchor) continue;
-      const alt = simulate(pc.routes[0], planFrom(T), T, data, input);
+      if (T != null && T > anchor) laterTimes.add(T);
+    }
+    if (laterTimes.size === 0 && anchorLeg) {
+      const next = nextLiveTrain(data, anchorLeg, anchor + 5);
+      const nextT = next ? parseHHMM(next.std) : null;
+      if (nextT != null && nextT > anchor) laterTimes.add(nextT);
+    }
+    for (const T of [...laterTimes].sort((a, b) => a - b)) {
+      const time = fmtHHMM(T);
+      const alt = await simulate(pc.routes[0], planFrom(T, pc.routes[0]), T, data, input);
       routes.push({ ...alt, id: `${alt.id}@${time}`, name: `${pc.routes[0].name} on the ${time}`, decideAt: undefined, laterTrain: time });
     }
   }
 
   const recommendation = recommend(routes, t);
   if (position) {
-    // When to set off for the recommended route's first train.
+    // When to set off for the recommended route's first leg.
     const rec = routes.find((r) => r.id === recommendation.routeId) ?? routes[0];
-    const firstDep = rec.legs.find((l) => l.depart != null)?.depart;
-    if (firstDep != null && travel > 0) {
-      const leaveBy = firstDep - travel - pc.leadMins;
+    const firstLeg = rec.legs.find((l) => l.depart != null);
+    if (firstLeg?.depart != null && travel > 0) {
+      const pad = firstLeg.type === 'rail' ? pc.leadMins : 0;
+      const leaveBy = firstLeg.depart - travel - pad;
       position.leaveBy = fmtHHMM(leaveBy);
       recommendation.detail = sentences([
         leaveBy - now <= 0 ? `Leave now (${travel} min to ${config.places[pc.origin]?.name ?? 'the station'})` : `Leave by ${fmtHHMM(leaveBy)}`,
@@ -676,7 +872,7 @@ async function planWholeJourney(input: PlanInput, position?: PositionResult): Pr
     planStart: start,
     anchorTime: fmtHHMM(anchor),
     enRoute,
-    anchors: anchorSummaries(pc, data, anchor, t),
+    anchors: anchorSummaries(pc, data, anchor, t, now),
     routes,
     recommendation,
     position,
@@ -708,15 +904,46 @@ function routesHeadedThisWay(config: CommuteConfig, pc: PeriodConfig, from: stri
   return new Set(scored.filter((s) => s.detour <= min + 300).map((s) => s.id));
 }
 
-/** The train you're most likely on: left `from` most recently and hasn't reached `to` yet. */
-function currentTrain(data: Data, from: string, to: string, now: number): RailService | undefined {
+/**
+ * The train you're most likely on: currently between `from` and `to`. When
+ * several trains are in flight (e.g. a delayed earlier train plus a newer one
+ * that just left), match geographic progress along the line against elapsed time.
+ */
+function currentTrain(
+  data: Data, from: string, to: string, now: number, config: CommuteConfig, pos?: PositionInput,
+): RailService | undefined {
   const key = boardKey(from, to);
   const all = [...(data.arrBoards.get(key)?.services ?? []), ...(data.boards.get(key)?.services ?? [])];
-  const candidates = all
+  const seen = new Set<string>();
+  const deduped = all.filter((s) => {
+    const k = s.id || s.std;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+
+  const fromPlace = config.places[from];
+  const toPlace = config.places[to];
+  let geoProg: number | null = null;
+  if (pos && fromPlace && toPlace) {
+    const total = distanceM(fromPlace, toPlace);
+    if (total > 0) geoProg = Math.max(0, Math.min(1, distanceM(fromPlace, pos) / total));
+  }
+
+  const candidates = deduped
     .filter((s) => !s.cancelled)
     .map((s) => ({ s, e: estimate(s, to) }))
     .filter(({ s, e }) => (e.dep ?? parseHHMM(s.std)!) <= now + 1 && (e.arr == null || e.arr >= now - 1))
-    .sort((a, b) => (b.e.dep ?? 0) - (a.e.dep ?? 0));
+    .map(({ s, e }) => {
+      const dep = e.dep ?? parseHHMM(s.std)!;
+      let err = Infinity;
+      if (geoProg != null && e.arr != null && e.arr > dep) {
+        const timeProg = Math.max(0, Math.min(1, (now - dep) / (e.arr - dep)));
+        err = Math.abs(timeProg - geoProg);
+      }
+      return { s, dep, err };
+    })
+    .sort((a, b) => a.err - b.err || b.dep - a.dep);
   return candidates[0]?.s;
 }
 
@@ -745,7 +972,7 @@ async function planFromHere(input: PlanInput, position: PositionResult): Promise
   let onTrain: number | null = null;
 
   if (position.kind === 'onboard') {
-    const train = currentTrain(data, position.from!, position.to!, now);
+    const train = currentTrain(data, position.from!, position.to!, now, config, input.position);
     if (train) position.train = train.std;
     const std = train ? parseHHMM(train.std) : null;
     onTrain = std;
@@ -754,7 +981,7 @@ async function planFromHere(input: PlanInput, position: PositionResult): Promise
       if (idx < 0) continue;
       anchorAhead ||= r.legs.slice(idx).some((l) => l.type === 'rail' && l.anchor);
       routes.push(
-        simulate(r, now, anchor, data, input, std != null ? { fromIndex: idx, pinned: { legIndex: idx, std } } : { fromIndex: idx }),
+        await simulate(r, now, anchor, data, input, std != null ? { fromIndex: idx, pinned: { legIndex: idx, std } } : { fromIndex: idx }),
       );
     }
   } else {
@@ -764,7 +991,7 @@ async function planFromHere(input: PlanInput, position: PositionResult): Promise
       const idx = r.legs.findIndex((l) => l.at === placeId);
       if (idx < 0 || (heading && !heading.has(r.id))) continue;
       anchorAhead ||= r.legs.slice(idx).some((l) => l.type === 'rail' && l.anchor);
-      routes.push(simulate(r, now, anchor, data, input, { fromIndex: idx }));
+      routes.push(await simulate(r, now, anchor, data, input, { fromIndex: idx }));
     }
   }
 
@@ -798,7 +1025,7 @@ async function planFromHere(input: PlanInput, position: PositionResult): Promise
     planStart: now,
     anchorTime: onTrain != null ? fmtHHMM(onTrain) : anchor != null ? fmtHHMM(anchor) : null,
     enRoute: position.kind === 'onboard',
-    anchors: anchorAhead ? anchorSummaries(pc, data, onTrain ?? anchor, t) : [],
+    anchors: anchorAhead ? anchorSummaries(pc, data, onTrain ?? anchor, t, now) : [],
     routes,
     recommendation,
     position,

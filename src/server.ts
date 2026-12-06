@@ -8,7 +8,7 @@ import { MockRailSource, MockTflSource, SCENARIOS, isScenario, mockGaps, type Sc
 import { JubileeLogger, MockHistory, type LogTarget } from './logger.ts';
 import { planCommute } from './planner.ts';
 import { londonMinutes, parseHHMM } from './time.ts';
-import type { Board, CommuteConfig, LineStatus, RailSource, StationBusyness, StationDisruption, TflSource, TubeArrival } from './types.ts';
+import type { Board, CommuteConfig, LineStatus, RailService, RailSource, StationBusyness, StationDisruption, TflSource, TubeArrival } from './types.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PUBLIC = join(ROOT, 'public');
@@ -29,20 +29,43 @@ function cached<T>(ttlMs: number) {
   };
 }
 
+const RECENT_TTL_MS = 2 * 60 * 60 * 1000;
+
 class CachedRail implements RailSource {
   name: string;
   private inner: RailSource;
   private cache = cached<Board>(30_000);
+  // Remember recently seen departures so we can still track a train after it
+  // drops off the departure board even if an arrivals feed isn't configured.
+  private recent = new Map<string, Map<string, { service: RailService; seenAt: number }>>();
   constructor(inner: RailSource) {
     this.inner = inner;
     this.name = inner.name;
   }
-  board(from: string, to: string) {
-    return this.cache(`${from}>${to}`, () => this.inner.board(from, to));
+  async board(from: string, to: string, timeOffset = 0) {
+    const b = await this.cache(`${from}>${to}@${timeOffset}`, () => this.inner.board(from, to, timeOffset));
+    const key = `${from}>${to}`;
+    let map = this.recent.get(key);
+    if (!map) {
+      map = new Map();
+      this.recent.set(key, map);
+    }
+    const now = Date.now();
+    for (const s of b.services) map.set(s.std, { service: s, seenAt: now });
+    for (const [k, v] of map) if (now - v.seenAt > RECENT_TTL_MS) map.delete(k);
+    return b;
   }
-  arrivals(to: string, from: string) {
-    if (!this.inner.arrivals) return Promise.reject(new Error('arrivals not supported'));
-    return this.cache(`arr:${from}>${to}`, () => this.inner.arrivals!(to, from));
+  async arrivals(to: string, from: string): Promise<Board> {
+    const key = `${from}>${to}`;
+    if (this.inner.arrivals) {
+      return this.cache(`arr:${key}`, () => this.inner.arrivals!(to, from));
+    }
+    const now = Date.now();
+    const map = this.recent.get(key);
+    const services = map
+      ? [...map.values()].filter((v) => now - v.seenAt <= RECENT_TTL_MS).map((v) => v.service)
+      : [];
+    return { crs: from, stationName: from, services, messages: [] };
   }
 }
 

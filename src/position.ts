@@ -22,7 +22,7 @@ export function travelMins(metres: number): number {
 }
 
 /** How long a "last seen at" station stays relevant. */
-const LAST_PLACE_MAX_AGE_MINS = 120;
+const LAST_PLACE_MAX_AGE_MINS = 90;
 
 /** You need to be this far from the last station before we assume you're on a train. */
 const ONBOARD_MIN_DISTANCE_M = 1200;
@@ -66,24 +66,40 @@ export function resolvePosition(config: CommuteConfig, pc: PeriodConfig, pos: Po
       : null;
 
   if (last) {
+    const distFromLast = distanceM(pos, places[last]);
     // Close to the last station you're probably walking (or on the tube), not on a train.
-    const legs = distanceM(pos, places[last]) > ONBOARD_MIN_DISTANCE_M ? railLegsFrom(pc, last) : [];
+    const legs = distFromLast > ONBOARD_MIN_DISTANCE_M ? railLegsFrom(pc, last) : [];
     if (legs.length) {
-      // Which line are you on? Pick the destination you're closest to being "on the way" to:
-      // the smallest detour from a straight line between the two stations.
-      const detour = (to: string) => distanceM(pos, places[last]) + distanceM(pos, places[to]) - distanceM(places[last], places[to]);
-      const scored = legs.filter((l) => places[l.to]).map((l) => ({ ...l, d: detour(l.to) }));
-      const min = Math.min(...scored.map((s) => s.d));
-      // Ties (e.g. near East Croydon, where lines share track) go to the main route.
-      const pick = scored.find((s) => s.d <= min + 1500) ?? scored[0];
-      if (pick) {
-        return {
-          kind: 'onboard', from: pick.from, to: pick.to,
-          description: `On the train from ${name(pick.from)} towards ${name(pick.to)}`,
-        };
+      // Which line are you on? You must actually be making progress along the
+      // corridor towards `to` (closer to `to` than `from` is, and not a huge detour).
+      const scored = legs
+        .filter((l) => places[l.to])
+        .map((l) => {
+          const span = distanceM(places[last], places[l.to]);
+          const distTo = distanceM(pos, places[l.to]);
+          const detour = distFromLast + distTo - span;
+          return { ...l, d: detour, span, distTo };
+        })
+        .filter((s) => s.distTo < s.span - 500 && s.d <= Math.max(3000, s.span * 0.25));
+      if (scored.length) {
+        const min = Math.min(...scored.map((s) => s.d));
+        // Ties (e.g. near East Croydon, where lines share track) go to the main route.
+        const pick = scored.find((s) => s.d <= min + 1500) ?? scored[0];
+        if (pick) {
+          return {
+            kind: 'onboard', from: pick.from, to: pick.to,
+            description: `On the train from ${name(pick.from)} towards ${name(pick.to)}`,
+          };
+        }
       }
     }
-    return { kind: 'transit', from: last, description: `On your way from ${name(last)}` };
+    // If you've moved away from the origin station in the opposite direction
+    // (e.g. went back home from Woldingham), don't get stuck in "transit".
+    const dest = places[pc.destination];
+    const headedAway = last === pc.origin && dest && distFromLast > ONBOARD_MIN_DISTANCE_M && distanceM(pos, dest) >= distanceM(places[last], dest);
+    if (!headedAway) {
+      return { kind: 'transit', from: last, description: `On your way from ${name(last)}` };
+    }
   }
 
   const origin = places[pc.origin];

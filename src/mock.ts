@@ -88,18 +88,19 @@ export class MockRailSource implements RailSource {
     this.scenario = scenario;
   }
 
-  board(fromCrs: string, toCrs: string): Promise<Board> {
-    // Departure boards drop trains once they've left.
-    return this.generate(fromCrs, toCrs, (dep) => dep >= this.now - 2 && dep <= this.now + 120);
+  board(fromCrs: string, toCrs: string, timeOffset = 0): Promise<Board> {
+    // Departure boards drop trains once they've left, and cap at 10 rows like Darwin.
+    const base = this.now + timeOffset;
+    return this.generate(fromCrs, toCrs, (dep) => dep >= base - 2 && dep <= base + 120, false, 10);
   }
 
   arrivals(toCrs: string, fromCrs: string): Promise<Board> {
     // Trains from fromCrs that haven't reached toCrs yet (or only just have).
-    return this.generate(fromCrs, toCrs, (dep, arr) => arr >= this.now - 2 && dep <= this.now + 120, true);
+    return this.generate(fromCrs, toCrs, (dep, arr) => arr >= this.now - 2 && dep <= this.now + 120, true, 10);
   }
 
   private async generate(
-    fromCrs: string, toCrs: string, include: (dep: number, arr: number) => boolean, onlyTo = false,
+    fromCrs: string, toCrs: string, include: (dep: number, arr: number) => boolean, onlyTo = false, limit = 10,
   ): Promise<Board> {
     const services: RailService[] = [];
     for (const p of PATTERNS) {
@@ -108,7 +109,7 @@ export class MockRailSource implements RailSource {
       if (iFrom < 0 || iTo <= iFrom) continue;
       const fromOffset = p.stops[iFrom][2];
       const toOffset = p.stops[iTo][2];
-      for (let h = Math.floor(this.now / 60) - 2; h <= Math.floor(this.now / 60) + 2; h++) {
+      for (let h = Math.floor(this.now / 60) - 2; h <= Math.floor(this.now / 60) + 3; h++) {
         for (const m of p.departures(h)) {
           const originDep = h * 60 + m;
           if (!include(originDep + fromOffset, originDep + toOffset)) continue;
@@ -123,7 +124,7 @@ export class MockRailSource implements RailSource {
       this.scenario === 'cancelled' || this.scenario === 'delayed'
         ? ['Disruption between East Croydon and London Bridge due to a signalling problem.']
         : [];
-    return { crs: fromCrs, stationName: fromCrs, services, messages };
+    return { crs: fromCrs, stationName: fromCrs, services: services.slice(0, limit), messages };
   }
 
   private makeService(p: Pattern, iFrom: number, originDep: number): RailService {

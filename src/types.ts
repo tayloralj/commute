@@ -72,8 +72,8 @@ export interface LineStatus {
 
 export interface RailSource {
   name: string;
-  /** Departures from `fromCrs` calling at `toCrs`. */
-  board(fromCrs: string, toCrs: string): Promise<Board>;
+  /** Departures from `fromCrs` calling at `toCrs`. `timeOffset` shifts the window in minutes (-119..119). */
+  board(fromCrs: string, toCrs: string, timeOffset?: number): Promise<Board>;
   /**
    * Arrivals at `toCrs` from `fromCrs`, normalised to look like departures from
    * `fromCrs` (std/etd at `fromCrs`, callingPoints containing `toCrs`). Used once

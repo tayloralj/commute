@@ -46,6 +46,11 @@ test('stale "last seen" is ignored', () => {
   assert.equal(where({ ...EAST_CROYDON, lastPlace: 'WOH', lastPlaceAgeMins: 600 }).kind, 'before');
 });
 
+test('leaving Woldingham back towards home is not "on a train" or "transit"', () => {
+  const p = where({ ...HOME, lastPlace: 'WOH', lastPlaceAgeMins: 20 });
+  assert.equal(p.kind, 'before');
+});
+
 test('travel time: walk when close, drive when far', () => {
   assert.equal(travelMins(1000), 16);
   assert.ok(travelMins(8000) < 40);

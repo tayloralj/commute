@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { normaliseBoard, parseSoapArrivalBoard, parseSoapBoard } from '../src/darwin.ts';
+import { normaliseArrivalBoard, normaliseBoard, parseSoapArrivalBoard, parseSoapBoard, RailDataMarketplaceSource } from '../src/darwin.ts';
 
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 
@@ -51,4 +51,31 @@ test('normalises the Rail Data Marketplace JSON shape too', () => {
   assert.equal(b.services[0].etd, 'On time');
   assert.equal(b.services[0].callingPoints[0].crs, 'LBG');
   assert.deepEqual(b.messages, ['Engineering works']);
+});
+
+test('arrival board uses actual arrival time (ata) when eta is empty', () => {
+  const b = normaliseArrivalBoard(
+    {
+      crs: 'LBG',
+      locationName: 'London Bridge',
+      trainServices: [
+        {
+          serviceID: 'arr1', sta: '07:40', eta: '', ata: '07:42', operator: 'Southern',
+          destination: [{ locationName: 'London Bridge' }],
+          previousCallingPoints: [{ callingPoint: [{ crs: 'WOH', locationName: 'Woldingham', st: '07:07', at: 'No report' }] }],
+        },
+      ],
+    },
+    'WOH',
+  );
+  assert.equal(b.services.length, 1);
+  assert.equal(b.services[0].etd, 'No report');
+  assert.equal(b.services[0].callingPoints[0].et, '07:42');
+});
+
+test('RailDataMarketplaceSource omits arrivals when no arrUrl is configured', () => {
+  const withoutArr = new RailDataMarketplaceSource('key');
+  assert.equal(withoutArr.arrivals, undefined);
+  const withArr = new RailDataMarketplaceSource('key', undefined, 'https://example.test/arr');
+  assert.equal(typeof withArr.arrivals, 'function');
 });
