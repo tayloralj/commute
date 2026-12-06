@@ -198,3 +198,18 @@ test('onboard currentTrain matches geographic progress when an earlier train is 
   });
   assert.equal(r.position?.train, '07:07');
 });
+
+test('no direct LBG->WOH trains on Sunday: recommends Victoria/Waterloo rather than DLR to LBG', async () => {
+  const now = at('17:50');
+  const inner = new MockRailSource(now, 'normal');
+  const sundayRail = {
+    name: 'Rail Data Marketplace (JSON)',
+    async board(from: string, to: string, offset?: number) {
+      if (from === 'LBG' && to === 'WOH') return { crs: 'LBG', stationName: 'London Bridge', services: [], messages: [] };
+      return inner.board(from, to, offset);
+    },
+  };
+  const r = await planCommute({ config, period: 'evening', now, rail: sundayRail, tfl: new MockTflSource(now, 'normal') });
+  assert.equal(r.routes.find((x) => x.id === 'dlr')?.level, 'bad');
+  assert.match(r.recommendation.routeId!, /^(victoria|waterloo)$/);
+});

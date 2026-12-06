@@ -275,10 +275,9 @@ const server = createServer(async (req, res) => {
   }
 });
 
-await LOGGER?.start();
-
 server.listen(PORT, () => {
   console.log(`Commute checker on http://localhost:${PORT}`);
   console.log(`  rail: ${LIVE_RAIL?.name ?? 'MOCK (set DARWIN_TOKEN or RDM_API_KEY in .env for live trains)'}`);
   console.log(`  tfl:  ${LIVE_TFL?.name ?? 'MOCK'}`);
+  void LOGGER?.start().catch((e) => console.error('logger: failed to start', e));
 });

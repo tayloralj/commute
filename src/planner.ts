@@ -400,7 +400,13 @@ async function simulateRailLeg(
       svc = board.services.find((s) => !s.cancelled && catchable(s));
       if (!svc) {
         if (anchorTime < input.now - 2) return unknown(`The ${fmtHHMM(anchorTime)} has already left`);
-        return unknown(`${fmtHHMM(anchorTime)} isn't on the departure board`);
+        return {
+          result: {
+            type: 'rail' as const, label, level: 'bad' as Level,
+            notes: [`No direct trains from ${stations[leg.from] ?? leg.from} to ${stations[leg.to] ?? leg.to} in the next 2 hours`],
+          },
+          clock: null,
+        };
       }
       notes.push(
         anchorTime < input.now - 2
