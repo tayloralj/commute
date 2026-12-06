@@ -813,18 +813,14 @@ async function planWholeJourney(input: PlanInput, position?: PositionResult): Pr
     }
   }
 
-  if (anchor == null) {
-    return {
-      ...base, planStart: null, anchorTime: null, enRoute: false, anchors: anchorSummaries(pc, data, null, t, now), routes: [], position,
-      notice: `No upcoming trains found on the live board right now. Showing line status only.`,
-      recommendation: { routeId: null, level: 'unknown', headline: 'No upcoming trains', detail: '' },
-    };
-  }
-
   // Before the train: plan from now (or the ideal leave time for each route).
   // Longer evening backups (DLR, Elizabeth) start earlier than Jubilee so they
   // can actually catch the same train when you're checking with time to spare.
-  const planFrom = (T: number, route?: RouteConfig) => {
+  // When no direct anchor train is available (e.g. Sunday evenings with no
+  // LBG->WOH trains), still simulate all routes from `ready` so working
+  // backups (Victoria, Clapham Junction/Waterloo) are offered.
+  const planFrom = (T: number | null, route?: RouteConfig) => {
+    if (T == null) return ready;
     const lead = route ? Math.max(pc.leadMins, preAnchorMins(route)) : pc.leadMins;
     return ready <= T ? Math.max(ready, T - lead) : T - lead;
   };
@@ -838,8 +834,16 @@ async function planWholeJourney(input: PlanInput, position?: PositionResult): Pr
       .map((r) => simulate(r, planFrom(anchor, r), anchor, data, input, { enRoute })),
   );
 
+  if (anchor == null && routes.every((r) => r.arriveAt == null)) {
+    return {
+      ...base, planStart: null, anchorTime: null, enRoute: false, anchors: anchorSummaries(pc, data, null, t, now), routes, position,
+      notice: `No upcoming trains found on any route right now. Showing line status only.`,
+      recommendation: { routeId: null, level: 'unknown', headline: 'No upcoming trains', detail: '' },
+    };
+  }
+
   // If the main route is bad, also consider the main route on a later planned or live train.
-  if (routes[0].level === 'bad') {
+  if (routes[0].level === 'bad' && anchor != null) {
     const laterTimes = new Set<number>();
     for (const time of pc.anchorTimes) {
       const T = parseHHMM(time);
@@ -876,7 +880,7 @@ async function planWholeJourney(input: PlanInput, position?: PositionResult): Pr
   return {
     ...base,
     planStart: start,
-    anchorTime: fmtHHMM(anchor),
+    anchorTime: anchor != null ? fmtHHMM(anchor) : null,
     enRoute,
     anchors: anchorSummaries(pc, data, anchor, t, now),
     routes,

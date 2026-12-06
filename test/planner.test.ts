@@ -213,3 +213,20 @@ test('no direct LBG->WOH trains on Sunday: recommends Victoria/Waterloo rather t
   assert.equal(r.routes.find((x) => x.id === 'dlr')?.level, 'bad');
   assert.match(r.recommendation.routeId!, /^(victoria|waterloo)$/);
 });
+
+test('after anchor window with no LBG->WOH trains: still simulates and recommends Victoria/Waterloo', async () => {
+  const now = at('19:20');
+  const inner = new MockRailSource(now, 'normal');
+  const sundayRail = {
+    name: 'Rail Data Marketplace (JSON)',
+    async board(from: string, to: string, offset?: number) {
+      if (from === 'LBG' && to === 'WOH') return { crs: 'LBG', stationName: 'London Bridge', services: [], messages: [] };
+      return inner.board(from, to, offset);
+    },
+  };
+  const r = await planCommute({ config, period: 'evening', now, rail: sundayRail, tfl: new MockTflSource(now, 'normal') });
+  assert.ok(r.routes.length >= 5);
+  assert.match(r.recommendation.routeId!, /^(victoria|waterloo)$/);
+  assert.ok(r.routes.find((x) => x.id === 'victoria')?.arriveAt != null);
+  assert.ok(r.routes.find((x) => x.id === 'waterloo')?.arriveAt != null);
+});
